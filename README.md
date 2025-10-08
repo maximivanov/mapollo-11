@@ -128,6 +128,19 @@ The server runs on [http://localhost:3000](http://localhost:3000). Open the page
 - SQLite access uses [`better-sqlite3`](https://github.com/WiseLibs/better-sqlite3) for fast, synchronous queries.
 - The crawler is intentionally single-threaded to respect Google API quotas.
 
+## Project structure
+
+```
+mapollo-11/
+├── public/            # Static assets for the web UI (HTML, CSS, JS)
+├── scripts/           # Google Maps crawler entry point
+├── src/               # Express server and database helpers
+├── data/              # SQLite database is created here at runtime
+└── README.md          # Usage instructions and crawler tips
+```
+
+Use `npm start` to run the Express server and `npm run crawl -- <flags>` to populate the database with your preferred search queries.
+
 ## Future ideas
 
 - Persist crawl history to track rating trends over time.
