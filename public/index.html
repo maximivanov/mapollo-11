@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mapollo 11</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Mapollo 11</h1>
+      <p class="subtitle">Curate the best places from your Google Maps crawls.</p>
+    </header>
+
+    <main>
+      <section class="table-controls">
+        <label for="sort-select">Sort by:</label>
+        <select id="sort-select">
+          <option value="created_at:desc">Created (newest)</option>
+          <option value="created_at:asc">Created (oldest)</option>
+          <option value="updated_at:desc">Updated (newest)</option>
+          <option value="updated_at:asc">Updated (oldest)</option>
+          <option value="rating:desc">Rating (highest)</option>
+          <option value="rating:asc">Rating (lowest)</option>
+          <option value="user_ratings_total:desc">Reviews (most)</option>
+          <option value="user_ratings_total:asc">Reviews (fewest)</option>
+          <option value="name:asc">Name (A → Z)</option>
+          <option value="name:desc">Name (Z → A)</option>
+        </select>
+        <button id="refresh-btn">Refresh</button>
+      </section>
+
+      <section class="table-wrapper">
+        <table id="places-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th># Reviews</th>
+              <th>Rating</th>
+              <th>Created</th>
+              <th>Updated</th>
+              <th>Status</th>
+              <th>Comment</th>
+              <th>URL</th>
+            </tr>
+          </thead>
+          <tbody id="places-body"></tbody>
+        </table>
+      </section>
+    </main>
+
+    <dialog id="comment-dialog">
+      <form method="dialog" id="comment-form">
+        <h2>Edit comment</h2>
+        <textarea id="comment-text" rows="6" placeholder="Write your notes..."></textarea>
+        <div class="dialog-actions">
+          <button type="submit">Save</button>
+          <button type="button" id="cancel-comment">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
+    <template id="status-select-template">
+      <select class="status-select">
+        <option value="to_review">To review</option>
+        <option value="ignore">Ignore</option>
+        <option value="to_visit">To visit</option>
+        <option value="visited">Visited</option>
+      </select>
+    </template>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
