@@ -7,10 +7,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
-const DB_PATH = path.join(DATA_DIR, 'mapollo11.db');
+const envPath = process.env.MAPOLLO_DB_PATH?.trim();
+const DB_PATH = envPath && envPath.length > 0 ? path.resolve(envPath) : path.join(DATA_DIR, 'mapollo11.db');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const targetDir = path.dirname(DB_PATH);
+
+if (!fs.existsSync(targetDir)) {
+  fs.mkdirSync(targetDir, { recursive: true });
 }
 
 const db = new Database(DB_PATH);

@@ -1,0 +1,79 @@
+import express, { type Request, type Response } from 'express';
+import type { ParsedQs } from 'qs';
+import { listPlaces, updateStatus, updateComment } from './placesRepository.js';
+
+const rawPort = Number.parseInt(process.env.PORT ?? '', 10);
+const PORT = Number.isNaN(rawPort) ? 3000 : rawPort;
+
+const app = express();
+
+app.use(express.json());
+
+interface PlacesQuery extends ParsedQs {
+  sortBy?: string;
+  sortOrder?: string;
+}
+
+app.get(
+  '/api/places',
+  (req: Request<unknown, unknown, unknown, PlacesQuery>, res: Response): void => {
+    const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined;
+    const sortOrder = typeof req.query.sortOrder === 'string' ? req.query.sortOrder : undefined;
+
+    try {
+      const places = listPlaces({ sortBy, sortOrder });
+      res.json({ places });
+    } catch (error) {
+      console.error('Failed to list places', error);
+      res.status(500).json({ error: 'Failed to list places' });
+    }
+  }
+);
+
+interface UpdateStatusBody {
+  my_status?: string;
+}
+
+app.patch<{ placeId: string }, unknown, UpdateStatusBody>(
+  '/api/places/:placeId/status',
+  (req, res): Response => {
+    const { placeId } = req.params;
+    const myStatus = req.body?.my_status;
+
+    if (typeof myStatus !== 'string' || myStatus.trim() === '') {
+      return res.status(400).json({ error: 'my_status is required' });
+    }
+
+    try {
+      updateStatus(placeId, myStatus);
+      return res.json({ success: true });
+    } catch (error) {
+      console.error('Failed to update status', error);
+      return res.status(500).json({ error: 'Failed to update status' });
+    }
+  }
+);
+
+interface UpdateCommentBody {
+  my_comment?: string | null;
+}
+
+app.patch<{ placeId: string }, unknown, UpdateCommentBody>(
+  '/api/places/:placeId/comment',
+  (req, res): Response => {
+    const { placeId } = req.params;
+    const myComment = req.body?.my_comment;
+
+    try {
+      updateComment(placeId, myComment ?? null);
+      return res.json({ success: true });
+    } catch (error) {
+      console.error('Failed to update comment', error);
+      return res.status(500).json({ error: 'Failed to update comment' });
+    }
+  }
+);
+
+app.listen(PORT, () => {
+  console.log(`Mapollo 11 web server running on http://localhost:${PORT}`);
+});

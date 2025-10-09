@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, beforeEach, test } from 'node:test';
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mapollo-db-'));
+const tempDbPath = path.join(tempDir, 'mapollo11.db');
+process.env.MAPOLLO_DB_PATH = tempDbPath;
+
+const dbModule = await import('../src/db.js');
+const placesRepository = await import('../src/placesRepository.js');
+
+const db = dbModule.default;
+const { upsertPlace, listPlaces, updateStatus, updateComment } = placesRepository;
+
+beforeEach(() => {
+  db.exec('DELETE FROM places;');
+});
+
+after(() => {
+  db.close();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+test('upsertPlace inserts new records and updates existing ones', () => {
+  upsertPlace({
+    place_id: 'place-1',
+    name: 'Alpha',
+    user_ratings_total: 10,
+    rating: 4.2,
+  });
+
+  let places = listPlaces({ sortBy: 'user_ratings_total', sortOrder: 'desc' });
+  assert.strictEqual(places.length, 1);
+  assert.strictEqual(places[0]?.name, 'Alpha');
+  assert.strictEqual(places[0]?.user_ratings_total, 10);
+
+  upsertPlace({
+    place_id: 'place-1',
+    name: 'Alpha Prime',
+    user_ratings_total: 25,
+    rating: 4.5,
+  });
+
+  places = listPlaces({ sortBy: 'user_ratings_total', sortOrder: 'desc' });
+  assert.strictEqual(places.length, 1);
+  assert.strictEqual(places[0]?.name, 'Alpha Prime');
+  assert.strictEqual(places[0]?.user_ratings_total, 25);
+  assert.strictEqual(places[0]?.rating, 4.5);
+});
+
+test('updateStatus and updateComment persist reviewer feedback', () => {
+  upsertPlace({ place_id: 'place-2', name: 'Bravo' });
+
+  updateStatus('place-2', 'visited');
+  updateComment('place-2', 'Excellent espresso.');
+
+  const [record] = listPlaces({ sortBy: 'name', sortOrder: 'asc' });
+  assert.ok(record);
+  assert.strictEqual(record.my_status, 'visited');
+  assert.strictEqual(record.my_comment, 'Excellent espresso.');
+});
+
+test('listPlaces falls back to default sort for invalid options', () => {
+  upsertPlace({ place_id: 'place-a', name: 'Alpha' });
+  upsertPlace({ place_id: 'place-b', name: 'Bravo' });
+
+  db.prepare("UPDATE places SET created_at = ?, updated_at = ? WHERE place_id = ?").run(
+    '2024-01-01T00:00:00Z',
+    '2024-01-01T00:00:00Z',
+    'place-a',
+  );
+
+  db.prepare("UPDATE places SET created_at = ?, updated_at = ? WHERE place_id = ?").run(
+    '2024-02-01T00:00:00Z',
+    '2024-02-01T00:00:00Z',
+    'place-b',
+  );
+
+  const places = listPlaces({ sortBy: 'not-a-column', sortOrder: 'sideways' });
+  assert.strictEqual(places.length, 2);
+  assert.strictEqual(places[0]?.place_id, 'place-b');
+  assert.strictEqual(places[1]?.place_id, 'place-a');
+});
