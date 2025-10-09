@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 import 'dotenv/config';
-import { Client, type TextSearchRequest } from '@googlemaps/google-maps-services-js';
+import { PlacesClient, protos } from '@googlemaps/places';
 import { upsertPlace } from '../src/placesRepository.js';
 
 type RawArgValue = string | boolean;
 type RawArgs = Record<string, RawArgValue>;
 
-const client = new Client({});
+type Viewport = protos.google.geo.type.IViewport;
+type SearchTextRequest = protos.google.maps.places.v1.ISearchTextRequest & {
+  pageSize?: number;
+  pageToken?: string;
+};
+type SearchTextResponse = protos.google.maps.places.v1.ISearchTextResponse & {
+  nextPageToken?: string;
+};
 
 function parseArgs(argv: readonly string[]): RawArgs {
   const args: RawArgs = {};
@@ -73,7 +80,113 @@ if (language) console.log(`Language: ${language}`);
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+const toHalfStep = (value: number): number => Math.floor(value * 2) / 2;
+
+const client = new PlacesClient({ apiKey, fallback: true });
+
+async function resolveLocationRestriction(
+  locationName: string,
+): Promise<protos.google.maps.places.v1.SearchTextRequest.ILocationRestriction | undefined> {
+  console.log(`Resolving bounds for location: ${locationName}`);
+  try {
+    const [response] = await client.searchText(
+      {
+        textQuery: locationName,
+        maxResultCount: 1,
+      },
+      {
+        otherArgs: {
+          headers: {
+            'X-Goog-FieldMask': 'places.displayName,places.location,places.viewport',
+          },
+        },
+      },
+    );
+
+    const place = response.places?.[0];
+    if (!place) {
+      console.warn(`No places found for location "${locationName}".`);
+      return undefined;
+    }
+
+    const viewport = place.viewport as Viewport | undefined;
+    const low = viewport?.low;
+    const high = viewport?.high;
+    if (
+      low?.latitude != null &&
+      low.longitude != null &&
+      high?.latitude != null &&
+      high.longitude != null
+    ) {
+      const displayName = place.displayName?.text ?? locationName;
+      console.log(
+        `Using viewport for ${displayName}: low=(${low.latitude.toFixed(4)}, ${low.longitude.toFixed(4)}), high=(${high.latitude.toFixed(4)}, ${high.longitude.toFixed(4)})`,
+      );
+      return {
+        rectangle: {
+          low: { latitude: low.latitude, longitude: low.longitude },
+          high: { latitude: high.latitude, longitude: high.longitude },
+        },
+      };
+    }
+
+    const point = place.location;
+    if (point?.latitude != null && point.longitude != null) {
+      const displayName = place.displayName?.text ?? locationName;
+      console.log(
+        `Using point location for ${displayName}: (${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)})`,
+      );
+      return {
+        rectangle: {
+          low: { latitude: point.latitude, longitude: point.longitude },
+          high: { latitude: point.latitude, longitude: point.longitude },
+        },
+      };
+    }
+
+    console.warn(`No viewport or location found for "${locationName}".`);
+    return undefined;
+  } catch (error) {
+    console.error(`Failed to resolve location "${locationName}":`, error);
+    return undefined;
+  }
+}
+
 async function crawl(): Promise<void> {
+  const serverMinRating = Math.max(0, Math.min(5, toHalfStep(minRating)));
+  if (serverMinRating > 0) {
+    console.log(`Server-side min rating: ${serverMinRating.toFixed(1)}`);
+  }
+
+  const responseFieldMask = 'places.id,places.displayName,places.rating,places.userRatingCount,nextPageToken';
+
+  const locationRestriction = location ? await resolveLocationRestriction(location) : undefined;
+  if (location && !locationRestriction) {
+    console.warn('Continuing without a location restriction.');
+  }
+
+  const baseRequest: SearchTextRequest = {
+    textQuery: searchQuery,
+    pageSize: 20,
+    maxResultCount: 20,
+  };
+
+  if (serverMinRating > 0) {
+    baseRequest.minRating = serverMinRating;
+  }
+  if (language) {
+    baseRequest.languageCode = language;
+  }
+  if (region) {
+    baseRequest.regionCode = region;
+  }
+  if (type) {
+    baseRequest.includedType = type;
+  }
+  if (locationRestriction) {
+    baseRequest.locationRestriction = locationRestriction;
+  }
+
   let page = 0;
   let nextPageToken: string | undefined;
   let totalProcessed = 0;
@@ -81,46 +194,43 @@ async function crawl(): Promise<void> {
 
   do {
     if (nextPageToken) {
-      await sleep(2000);
+      await sleep(1500);
     }
 
-    const params: TextSearchRequest['params'] = {
-      key: apiKey,
-      query: searchQuery,
-    };
-
+    const request: SearchTextRequest = { ...baseRequest };
     if (nextPageToken) {
-      params.pagetoken = nextPageToken;
-    }
-    if (type) {
-      params.type = type as TextSearchRequest['params']['type'];
-    }
-    if (language) {
-      params.language = language as TextSearchRequest['params']['language'];
-    }
-    if (region) {
-      params.region = region;
+      request.pageToken = nextPageToken;
     }
 
     try {
-      const response = await client.textSearch({ params });
-      const { results, next_page_token: newNextPageToken } = response.data;
+      const [response] = await client.searchText(request, {
+        otherArgs: {
+          headers: {
+            'X-Goog-FieldMask': responseFieldMask,
+          },
+        },
+      });
+
+      const places = response.places ?? [];
       page += 1;
-      console.log(`\nProcessing page ${page} (${results.length} results)`);
-      for (const place of results) {
+      console.log(`\nProcessing page ${page} (${places.length} results)`);
+
+      for (const place of places) {
         totalProcessed += 1;
-        const placeId = place.place_id;
-        const placeName = place.name;
+        const placeId = place.id;
+        const placeName = place.displayName?.text;
         if (!placeId || !placeName) {
           console.log('- Skipping place without id or name');
           continue;
         }
+
         const placeRating = place.rating ?? 0;
-        const totalReviews = place.user_ratings_total ?? 0;
+        const totalReviews = place.userRatingCount ?? 0;
         if (placeRating < minRating || totalReviews < minReviews) {
           console.log(`- Skipping ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
           continue;
         }
+
         totalSaved += 1;
         console.log(`+ Saving ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
         upsertPlace({
@@ -132,7 +242,7 @@ async function crawl(): Promise<void> {
         });
       }
 
-      nextPageToken = newNextPageToken ?? undefined;
+      nextPageToken = (response as SearchTextResponse).nextPageToken ?? undefined;
 
       if (maxPages && page >= maxPages) {
         console.log('Reached max pages limit. Stopping crawl.');
@@ -143,10 +253,8 @@ async function crawl(): Promise<void> {
         console.log('No more results. Crawl finished.');
       }
     } catch (error) {
-      const maybeAxiosError = error as { response?: { data?: unknown } };
-      const responseData = maybeAxiosError?.response?.data;
       const message = error instanceof Error ? error.message : String(error);
-      console.error('Error fetching places:', responseData ?? message);
+      console.error('Error fetching places:', message);
       break;
     }
   } while (nextPageToken);
@@ -155,4 +263,7 @@ async function crawl(): Promise<void> {
   console.log(`Saved ${totalSaved} places that met your criteria.`);
 }
 
-crawl();
+crawl().catch((error) => {
+  console.error('Crawl failed:', error);
+  process.exit(1);
+});
