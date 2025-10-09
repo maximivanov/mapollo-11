@@ -1,0 +1,7 @@
+node_modules/
+data/
+.env
+
+# SQLite temp files
+*.db-shm
+*.db-wal
