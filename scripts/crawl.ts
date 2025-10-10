@@ -1,19 +1,55 @@
 #!/usr/bin/env node
 import 'dotenv/config';
-import { PlacesClient, protos } from '@googlemaps/places';
 import { upsertPlace } from '../src/placesRepository.js';
 
 type RawArgValue = string | boolean;
 type RawArgs = Record<string, RawArgValue>;
 
-type Viewport = protos.google.geo.type.IViewport;
-type SearchTextRequest = protos.google.maps.places.v1.ISearchTextRequest & {
+interface LatLng {
+  latitude: number;
+  longitude: number;
+}
+
+interface Viewport {
+  low?: LatLng;
+  high?: LatLng;
+}
+
+interface DisplayName {
+  text?: string;
+}
+
+interface LocationRestriction {
+  rectangle: {
+    low: LatLng;
+    high: LatLng;
+  };
+}
+
+interface PlaceResult {
+  id?: string;
+  displayName?: DisplayName;
+  rating?: number;
+  userRatingCount?: number;
+  location?: LatLng;
+  viewport?: Viewport;
+}
+
+interface SearchTextRequest {
+  textQuery: string;
   pageSize?: number;
   pageToken?: string;
-};
-type SearchTextResponse = protos.google.maps.places.v1.ISearchTextResponse & {
+  minRating?: number;
+  languageCode?: string;
+  regionCode?: string;
+  includedType?: string;
+  locationRestriction?: LocationRestriction;
+}
+
+interface SearchTextResponse {
+  places?: PlaceResult[];
   nextPageToken?: string;
-};
+}
 
 function parseArgs(argv: readonly string[]): RawArgs {
   const args: RawArgs = {};
@@ -82,25 +118,40 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 const toHalfStep = (value: number): number => Math.floor(value * 2) / 2;
 
-const client = new PlacesClient({ apiKey, fallback: true });
+const SEARCH_TEXT_ENDPOINT = 'https://places.googleapis.com/v1/places:searchText';
+
+async function callPlacesApi(
+  request: SearchTextRequest,
+  fieldMask: string,
+): Promise<SearchTextResponse> {
+  const response = await fetch(`${SEARCH_TEXT_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-FieldMask': fieldMask,
+    },
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Places API error (${response.status}): ${errorText}`);
+  }
+
+  return (await response.json()) as SearchTextResponse;
+}
 
 async function resolveLocationRestriction(
   locationName: string,
-): Promise<protos.google.maps.places.v1.SearchTextRequest.ILocationRestriction | undefined> {
+): Promise<LocationRestriction | undefined> {
   console.log(`Resolving bounds for location: ${locationName}`);
   try {
-    const [response] = await client.searchText(
+    const response = await callPlacesApi(
       {
         textQuery: locationName,
-        maxResultCount: 1,
+        pageSize: 1,
       },
-      {
-        otherArgs: {
-          headers: {
-            'X-Goog-FieldMask': 'places.displayName,places.location,places.viewport',
-          },
-        },
-      },
+      'places.displayName,places.location,places.viewport',
     );
 
     const place = response.places?.[0];
@@ -158,7 +209,8 @@ async function crawl(): Promise<void> {
     console.log(`Server-side min rating: ${serverMinRating.toFixed(1)}`);
   }
 
-  const responseFieldMask = 'places.id,places.displayName,places.rating,places.userRatingCount,nextPageToken';
+  const responseFieldMask =
+    'places.id,places.displayName,places.rating,places.userRatingCount,nextPageToken';
 
   const locationRestriction = location ? await resolveLocationRestriction(location) : undefined;
   if (location && !locationRestriction) {
@@ -168,7 +220,6 @@ async function crawl(): Promise<void> {
   const baseRequest: SearchTextRequest = {
     textQuery: searchQuery,
     pageSize: 20,
-    maxResultCount: 20,
   };
 
   if (serverMinRating > 0) {
@@ -203,13 +254,7 @@ async function crawl(): Promise<void> {
     }
 
     try {
-      const [response] = await client.searchText(request, {
-        otherArgs: {
-          headers: {
-            'X-Goog-FieldMask': responseFieldMask,
-          },
-        },
-      });
+      const response = await callPlacesApi(request, responseFieldMask);
 
       const places = response.places ?? [];
       page += 1;
@@ -242,7 +287,7 @@ async function crawl(): Promise<void> {
         });
       }
 
-      nextPageToken = (response as SearchTextResponse).nextPageToken ?? undefined;
+      nextPageToken = response.nextPageToken ?? undefined;
 
       if (maxPages && page >= maxPages) {
         console.log('Reached max pages limit. Stopping crawl.');
