@@ -29,6 +29,7 @@ test('upsertPlace inserts new records and updates existing ones', () => {
   upsertPlace({
     place_id: 'place-1',
     name: 'Alpha',
+    place_type: 'museum',
     user_ratings_total: 10,
     rating: 4.2,
   });
@@ -36,11 +37,13 @@ test('upsertPlace inserts new records and updates existing ones', () => {
   let places = listPlaces({ sortBy: 'user_ratings_total', sortOrder: 'desc' });
   assert.strictEqual(places.length, 1);
   assert.strictEqual(places[0]?.name, 'Alpha');
+  assert.strictEqual(places[0]?.place_type, 'museum');
   assert.strictEqual(places[0]?.user_ratings_total, 10);
 
   upsertPlace({
     place_id: 'place-1',
     name: 'Alpha Prime',
+    place_type: 'art_gallery',
     user_ratings_total: 25,
     rating: 4.5,
   });
@@ -48,12 +51,13 @@ test('upsertPlace inserts new records and updates existing ones', () => {
   places = listPlaces({ sortBy: 'user_ratings_total', sortOrder: 'desc' });
   assert.strictEqual(places.length, 1);
   assert.strictEqual(places[0]?.name, 'Alpha Prime');
+  assert.strictEqual(places[0]?.place_type, 'art_gallery');
   assert.strictEqual(places[0]?.user_ratings_total, 25);
   assert.strictEqual(places[0]?.rating, 4.5);
 });
 
 test('updateStatus and updateComment persist reviewer feedback', () => {
-  upsertPlace({ place_id: 'place-2', name: 'Bravo' });
+  upsertPlace({ place_id: 'place-2', name: 'Bravo', place_type: 'cafe' });
 
   updateStatus('place-2', 'visited');
   updateComment('place-2', 'Excellent espresso.');
@@ -65,8 +69,8 @@ test('updateStatus and updateComment persist reviewer feedback', () => {
 });
 
 test('listPlaces falls back to default sort for invalid options', () => {
-  upsertPlace({ place_id: 'place-a', name: 'Alpha' });
-  upsertPlace({ place_id: 'place-b', name: 'Bravo' });
+  upsertPlace({ place_id: 'place-a', name: 'Alpha', place_type: 'bakery' });
+  upsertPlace({ place_id: 'place-b', name: 'Bravo', place_type: 'book_store' });
 
   db.prepare("UPDATE places SET created_at = ?, updated_at = ? WHERE place_id = ?").run(
     '2024-01-01T00:00:00Z',
@@ -102,6 +106,17 @@ test('createDatabase creates missing directories and resolves paths', () => {
 
   const reopenedDb = createDatabase(customDbPath);
   reopenedDb.close();
+});
+
+test('createDatabase initialises schema with place_type column', () => {
+  const freshPath = path.join(tempDir, 'fresh.db');
+  const freshDb = createDatabase(freshPath);
+  try {
+    const columns = freshDb.pragma('table_info(places)') as Array<{ name: string }>;
+    assert.ok(columns.some((column) => column.name === 'place_type'));
+  } finally {
+    freshDb.close();
+  }
 });
 
 test('resolveDatabasePath prioritises override, environment, then defaults', () => {

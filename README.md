@@ -76,6 +76,8 @@ npm run crawl -- \
 ```
 
 The crawler automatically loads place types from `types.json`. Adjust that file to control which categories are crawled.
+Each saved place records the matched type, making it easy to understand which search category surfaced a result when reviewing
+the database or API responses.
 
 ### CLI options
 

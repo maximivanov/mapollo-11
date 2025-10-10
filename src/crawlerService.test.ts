@@ -389,6 +389,7 @@ test('runCrawler loads tiles, respects filters, and de-duplicates results', asyn
   assert.deepStrictEqual(saved[0], {
     place_id: 'place-1',
     name: 'Grand Museum',
+    place_type: 'museum',
     user_ratings_total: 900,
     rating: 4.8,
     url: 'https://maps.google.com/?cid=1',
@@ -588,6 +589,7 @@ test('runCrawler handles center-based pagination, subdivisions, and API errors',
   });
 
   assert.strictEqual(saved.length, 60);
+  assert.ok(saved.every((place) => place.place_type === 'museum'));
   assert.ok(logs.some((entry) => entry.includes('Reached pagination cap (3 pages) for this tile/type.')));
   assert.ok(logs.some((entry) => entry.includes('Tile 0:0 appears dense; subdividing into 4 tiles.')));
   assert.ok(errors.some((entry) => entry.includes('Error fetching places: network-down')));
@@ -676,6 +678,7 @@ test('runCrawler handles sparse API responses and continues after recoverable er
   assert.deepStrictEqual(saved[0], {
     place_id: 'place-lonely',
     name: 'place-lonely',
+    place_type: 'museum',
     user_ratings_total: 0,
     rating: 0,
     url: 'https://www.google.com/maps/place/?q=place_id:place-lonely',

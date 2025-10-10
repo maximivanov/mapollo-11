@@ -11,6 +11,7 @@ export interface PlaceRecord {
   name: string;
   user_ratings_total: number | null;
   rating: number | null;
+  place_type: string | null;
   created_at: string;
   updated_at: string;
   triage_status: string | null;
@@ -21,6 +22,7 @@ export interface PlaceRecord {
 export interface PlaceUpsertInput {
   place_id: string;
   name: string;
+  place_type: string;
   user_ratings_total?: number | null;
   rating?: number | null;
   url?: string | null;
@@ -29,6 +31,7 @@ export interface PlaceUpsertInput {
 interface UpsertParams {
   place_id: string;
   name: string;
+  place_type: string;
   user_ratings_total: number | null;
   rating: number | null;
   url: string | null;
@@ -53,6 +56,7 @@ const upsertPlaceStmt: Statement<UpsertParams> = db.prepare(`
   INSERT INTO places (
     place_id,
     name,
+    place_type,
     user_ratings_total,
     rating,
     url,
@@ -60,6 +64,7 @@ const upsertPlaceStmt: Statement<UpsertParams> = db.prepare(`
   ) VALUES (
     @place_id,
     @name,
+    @place_type,
     @user_ratings_total,
     @rating,
     @url,
@@ -67,6 +72,7 @@ const upsertPlaceStmt: Statement<UpsertParams> = db.prepare(`
   )
   ON CONFLICT(place_id) DO UPDATE SET
     name = excluded.name,
+    place_type = excluded.place_type,
     user_ratings_total = excluded.user_ratings_total,
     rating = excluded.rating,
     url = excluded.url,
@@ -74,7 +80,7 @@ const upsertPlaceStmt: Statement<UpsertParams> = db.prepare(`
 `);
 
 const listPlacesStmt: Statement<ListPlacesParams, PlaceRecord> = db.prepare(`
-  SELECT place_id, name, user_ratings_total, rating, created_at, updated_at, triage_status, triage_comment, url
+  SELECT place_id, name, place_type, user_ratings_total, rating, created_at, updated_at, triage_status, triage_comment, url
   FROM places
   ORDER BY CASE WHEN @sort_by = 'name' AND @sort_order = 'asc' THEN name END ASC,
            CASE WHEN @sort_by = 'name' AND @sort_order = 'desc' THEN name END DESC,
@@ -113,6 +119,7 @@ export function upsertPlace(place: PlaceUpsertInput): void {
   const payload: UpsertParams = {
     place_id: place.place_id,
     name: place.name,
+    place_type: place.place_type,
     user_ratings_total: place.user_ratings_total ?? null,
     rating: place.rating ?? null,
     url: place.url ?? null,

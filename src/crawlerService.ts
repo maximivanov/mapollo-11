@@ -649,6 +649,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
             upsert({
               place_id: placeId,
               name: placeName,
+              place_type: typeConfig.includedType,
               user_ratings_total: reviewCount,
               rating,
               url,
