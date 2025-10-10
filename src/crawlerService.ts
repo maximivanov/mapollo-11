@@ -147,6 +147,7 @@ const EPSILON = 1e-12;
 const DEFAULT_TILE_METERS = 200;
 const DEFAULT_SQUARE_METERS = 20_000;
 const DEFAULT_SLEEP_MS = 300;
+const TYPES_FILE_PATH = path.resolve('types.json');
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -447,11 +448,10 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const args = parseArgs(argv);
   const getArg = (key: string) => getStringArg(args[key]);
 
-  const apiKeyFromArgs = getArg('apiKey');
-  const apiKey = apiKeyFromArgs ?? env.GOOGLE_MAPS_API_KEY;
+  const apiKey = env.GOOGLE_MAPS_API_KEY;
   if (!apiKey) {
     throw new CrawlerConfigError(
-      'Missing Google Maps API key. Provide via --apiKey or GOOGLE_MAPS_API_KEY env var.',
+      'Missing Google Maps API key. Set the GOOGLE_MAPS_API_KEY environment variable.',
     );
   }
 
@@ -461,9 +461,6 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const squareArg = getArg('square-m');
   const areaArg = getArg('area');
   const centerArg = getArg('center');
-  const typesFileArg = getArg('types-file') ?? 'types.json';
-  const language = getArg('language');
-  const region = getArg('region');
 
   const minRatingValue = Number.parseFloat(minRatingArg ?? '0');
   const minRating = Number.isFinite(minRatingValue) ? minRatingValue : 0;
@@ -548,9 +545,8 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const tiles = createTiles(normalizedBounds, tileMetersValue);
   logger.log(`Generated ${tiles.length} tiles across the crawl envelope.`);
 
-  const typesFilePath = path.resolve(typesFileArg);
-  logger.log(`Loading place types from ${typesFilePath}`);
-  const typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
+  logger.log(`Loading place types from ${TYPES_FILE_PATH}`);
+  const typeConfigs = await loadTypeConfigs(readFileFn, TYPES_FILE_PATH);
   logger.log(`Loaded ${typeConfigs.length} place types.`);
 
   const responseFieldMask =
@@ -609,12 +605,6 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
 
         if (serverMinRating > 0) {
           request.minRating = serverMinRating;
-        }
-        if (language) {
-          request.languageCode = language;
-        }
-        if (region) {
-          request.regionCode = region;
         }
         if (pageToken) {
           request.pageToken = pageToken;
