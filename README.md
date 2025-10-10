@@ -54,7 +54,7 @@ Table columns:
 
 ## Crawling places
 
-Run the crawler with your preferred geographic envelope and filters. Provide either `--area` or an explicit `--center` along with `--square-m` to describe the square to crawl. Results are filtered locally to honor your minimum rating and review thresholds.
+Run the crawler with your preferred geographic envelope and filters. Provide either `--area` or an explicit `--center` along with `--square-m` to describe the square to crawl. Results are filtered locally to honor your minimum rating and review thresholds. Omit `--tile-m` to use the 1,000 meter default tile size.
 
 ```bash
 npm run crawl -- \
