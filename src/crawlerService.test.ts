@@ -374,8 +374,8 @@ test('runCrawler loads tiles, respects filters, and de-duplicates results', asyn
   };
 
   await runCrawler({
-    argv: ['--apiKey', 'demo', '--area', 'Lisbon', '--minRating', '4.7', '--minReviews', '500'],
-    env: {},
+    argv: ['--area', 'Lisbon', '--minRating', '4.7', '--minReviews', '500'],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
       upsertPlace: (place) => saved.push(place),
@@ -423,8 +423,8 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--apiKey', 'demo'],
-      env: {},
+      argv: [],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
           throw new Error('should not fetch');
@@ -444,8 +444,8 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--apiKey', 'demo', '--area', 'Lisbon', '--tile-m', '-10'],
-      env: {},
+      argv: ['--area', 'Lisbon', '--tile-m', '-10'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
           throw new Error('should not fetch');
@@ -461,8 +461,8 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--apiKey', 'demo', '--center', '0,0', '--square-m', '0'],
-      env: {},
+      argv: ['--center', '0,0', '--square-m', '0'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
           throw new Error('should not fetch');
@@ -508,8 +508,8 @@ test('runCrawler expands point geocodes into a square envelope', async () => {
   };
 
   await runCrawler({
-    argv: ['--apiKey', 'demo', '--area', 'Point City', '--square-m', '20000'],
-    env: {},
+    argv: ['--area', 'Point City', '--square-m', '20000'],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
       upsertPlace: () => {},
@@ -577,21 +577,8 @@ test('runCrawler handles center-based pagination, subdivisions, and API errors',
   };
 
   await runCrawler({
-    argv: [
-      '--apiKey',
-      'demo',
-      '--center',
-      '0,0',
-      '--square-m',
-      '400',
-      '--tile-m',
-      '200',
-      '--language',
-      'en',
-      '--region',
-      'US',
-    ],
-    env: {},
+    argv: ['--center', '0,0', '--square-m', '400', '--tile-m', '200'],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
       upsertPlace: (place) => saved.push(place),
@@ -604,8 +591,6 @@ test('runCrawler handles center-based pagination, subdivisions, and API errors',
   assert.ok(logs.some((entry) => entry.includes('Reached pagination cap (3 pages) for this tile/type.')));
   assert.ok(logs.some((entry) => entry.includes('Tile 0:0 appears dense; subdividing into 4 tiles.')));
   assert.ok(errors.some((entry) => entry.includes('Error fetching places: network-down')));
-  assert.strictEqual(requests[0]?.languageCode, 'en');
-  assert.strictEqual(requests[0]?.regionCode, 'US');
 });
 
 test('runCrawler reports missing geocode results when no fallback is provided', async () => {
@@ -619,8 +604,8 @@ test('runCrawler reports missing geocode results when no fallback is provided', 
 
   await assert.rejects(
     runCrawler({
-      argv: ['--apiKey', 'demo', '--area', 'Unknownville', '--minRating', 'oops', '--minReviews', 'oops'],
-      env: {},
+      argv: ['--area', 'Unknownville', '--minRating', 'oops', '--minReviews', 'oops'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: fetchStub,
         upsertPlace: () => {
@@ -676,8 +661,8 @@ test('runCrawler handles sparse API responses and continues after recoverable er
   };
 
   await runCrawler({
-    argv: ['--apiKey', 'demo', '--center', '0,0'],
-    env: {},
+    argv: ['--center', '0,0'],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
       upsertPlace: (place) => saved.push(place),
@@ -714,19 +699,8 @@ test('runCrawler uses default helpers when optional dependencies are omitted', a
   };
 
   await runCrawler({
-    argv: [
-      '--apiKey',
-      'demo',
-      '--center',
-      '0,0',
-      '--tile-m',
-      '100',
-      '--square-m',
-      '200',
-      '--types-file',
-      './test-types.json',
-    ],
-    env: {},
+    argv: ['--center', '0,0', '--tile-m', '100', '--square-m', '200'],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
       upsertPlace: (place) => saved.push(place),

@@ -24,7 +24,7 @@ This installs the required runtime dependencies and creates `package-lock.json`.
 
 ## Configuration
 
-The crawler expects a Google Maps API key. You can provide it via the `GOOGLE_MAPS_API_KEY` environment variable or the `--apiKey` CLI flag.
+The crawler expects a Google Maps API key. Set it via the `GOOGLE_MAPS_API_KEY` environment variable.
 
 To keep secrets out of your shell history, create a `.env` file alongside the code:
 
@@ -54,58 +54,41 @@ Table columns:
 
 ## Crawling places
 
-Run the crawler with your preferred filters. The `--query` flag controls what the Places Text Search API looks for. Google Maps does not allow direct filtering by both rating and review count, so Mapollo 11 downloads the search results for your query and performs the filtering locally.
+Run the crawler with your preferred geographic envelope and filters. Provide either `--area` or an explicit `--center` along with `--square-m` to describe the square to crawl. Results are filtered locally to honor your minimum rating and review thresholds.
 
 ```bash
 npm run crawl -- \
-  --query "Lisbon best restaurants" \
+  --area "Lisbon, Portugal" \
   --minRating 4.7 \
-  --minReviews 500
+  --minReviews 500 \
+  --tile-m 200
 ```
 
-### Example: "Best of the best" across Portugal
-
-Looking for only the most-celebrated locations (e.g., rating `5.0` with more than `1,000` reviews) requires
-casting a fairly broad net. Because the Places Text Search API only returns up to 60 hits for a single query,
-run a handful of focused crawls that cover different parts of the country or categories you care about:
+When you already know the exact coordinates you want to cover, specify the center point and the square size in meters:
 
 ```bash
-# Country-wide sweep for ultra-popular attractions
 npm run crawl -- \
-  --location "Portugal" \
-  --minRating 5 \
-  --minReviews 1000 \
-  --maxPages 3
-
-# Follow up with a food-focused pass around Lisbon
-npm run crawl -- \
-  --query "best restaurants in Lisbon" \
-  --minRating 5 \
-  --minReviews 1000 \
-  --maxPages 3
+  --center 38.7223,-9.1393 \
+  --square-m 20000 \
+  --minRating 4.7 \
+  --minReviews 500 \
+  --tile-m 200
 ```
 
-The crawler will immediately store any qualifying places it finds and update previously saved entries. You can
-repeat queries (or add new cities like Porto or Faro) without creating duplicates—the database will simply refresh
-the review counts and ratings for existing records.
+The crawler automatically loads place types from `types.json`. Adjust that file to control which categories are crawled.
 
 ### CLI options
 
 | Flag | Description |
 | --- | --- |
-| `--query` | Free-form text used by the Places Text Search API. Required (alternatively `--location` or `--city`). |
-| `--location` / `--city` | Convenience alias that builds a query like `"best places in <value>"`. |
+| `--area` | Human-friendly location to geocode. |
+| `--center` | Latitude/longitude pair (`lat,lng`) describing the crawl center. |
+| `--square-m` | Width of the crawl square in meters (required with `--center`, used as a fallback for point geocodes). |
+| `--tile-m` | Tile size in meters used to subdivide the crawl area (defaults to `200`). |
 | `--minRating` | Minimum average rating (defaults to `0`). |
 | `--minReviews` | Minimum number of public reviews (defaults to `0`). |
-| `--apiKey` | Google Maps API key (optional if `GOOGLE_MAPS_API_KEY` is set). |
-| `--type` | Optional [place type](https://developers.google.com/maps/documentation/places/web-service/supported_types) hint. |
-| `--language` | Preferred language for results (optional). |
-| `--region` | Region code to bias results (optional). |
-| `--maxPages` | Limit the number of result pages to fetch (each page contains up to 20 places). |
 
 The crawler logs each processed place and saves it immediately. Re-running the crawl updates existing entries rather than duplicating them.
-
-> **Note**: Google returns up to 60 results per query via the Text Search endpoint. For broader coverage, run multiple queries (e.g., different neighborhoods or categories).
 
 ## Running the web app
 
