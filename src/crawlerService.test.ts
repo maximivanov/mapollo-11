@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { afterEach, test } from 'node:test';
+import { after, afterEach, test } from 'node:test';
 
 import {
   CrawlerConfigError,
@@ -25,7 +28,23 @@ import {
 } from './crawlerService.js';
 import type { PlaceUpsertInput } from './placesRepository.js';
 
+const ensureEmptyEnvFile = (): string => {
+  const dir = path.join(tmpdir(), 'mapollo-tests');
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const filePath = path.join(dir, 'empty.env');
+  if (!existsSync(filePath)) {
+    writeFileSync(filePath, '', { encoding: 'utf8' });
+  }
+  return filePath;
+};
+
 const originalApiKey = process.env.GOOGLE_MAPS_API_KEY;
+const originalDotenvPath = process.env.DOTENV_CONFIG_PATH;
+const emptyEnvPath = ensureEmptyEnvFile();
+
+process.env.DOTENV_CONFIG_PATH = emptyEnvPath;
 
 const makeJsonResponse = <T>(
   data: T,
@@ -90,9 +109,9 @@ test('createTiles builds a grid covering the bounds', () => {
   const tiles = createTiles(
     {
       low: { latitude: 0, longitude: 0 },
-      high: { latitude: 0.002, longitude: 0.002 },
+      high: { latitude: 0.017, longitude: 0.017 },
     },
-    200,
+    1_000,
   );
   assert.strictEqual(tiles.length, 4);
   assert.deepStrictEqual(tiles[0]?.id, '0:0');
@@ -119,7 +138,7 @@ test('createTiles falls back to a single tile when bounds collapse', () => {
       low: { latitude: 1, longitude: 1 },
       high: { latitude: 1, longitude: 1 },
     },
-    200,
+    1_000,
   );
   assert.strictEqual(tiles.length, 1);
   assert.deepStrictEqual(tiles[0]?.bounds.low, { latitude: 1, longitude: 1 });
@@ -724,7 +743,7 @@ test('runCrawler handles sparse API responses and continues after recoverable er
   assert.ok(errors.some((entry) => entry.includes('api offline')));
 });
 
-test('runCrawler uses default helpers when optional dependencies are omitted', async () => {
+test('runCrawler uses default helpers when optional dependencies are omitted and allows overriding sleep', async () => {
   const saved: PlaceUpsertInput[] = [];
   let searchRequests = 0;
 
@@ -744,6 +763,7 @@ test('runCrawler uses default helpers when optional dependencies are omitted', a
     deps: {
       fetch: fetchStub,
       upsertPlace: (place) => saved.push(place),
+      sleep: async () => {},
     },
   });
 
@@ -769,6 +789,15 @@ afterEach(() => {
     delete process.env.GOOGLE_MAPS_API_KEY;
   } else {
     process.env.GOOGLE_MAPS_API_KEY = originalApiKey;
+  }
+  process.env.DOTENV_CONFIG_PATH = emptyEnvPath;
+});
+
+after(() => {
+  if (originalDotenvPath === undefined) {
+    delete process.env.DOTENV_CONFIG_PATH;
+  } else {
+    process.env.DOTENV_CONFIG_PATH = originalDotenvPath;
   }
 });
 

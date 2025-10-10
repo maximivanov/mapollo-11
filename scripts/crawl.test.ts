@@ -1,11 +1,30 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { afterEach, test } from 'node:test';
+import { after, afterEach, test } from 'node:test';
+
+const ensureEmptyEnvFile = (): string => {
+  const dir = path.join(tmpdir(), 'mapollo-tests');
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const filePath = path.join(dir, 'empty.env');
+  if (!existsSync(filePath)) {
+    writeFileSync(filePath, '', { encoding: 'utf8' });
+  }
+  return filePath;
+};
 
 const originalArgv = process.argv.slice();
 const originalExit = process.exit;
 const originalConsoleError = console.error;
 const originalApiKey = process.env.GOOGLE_MAPS_API_KEY;
+const originalDotenvPath = process.env.DOTENV_CONFIG_PATH;
+const emptyEnvPath = ensureEmptyEnvFile();
+
+process.env.DOTENV_CONFIG_PATH = emptyEnvPath;
 
 afterEach(() => {
   process.argv = originalArgv.slice();
@@ -15,6 +34,15 @@ afterEach(() => {
     delete process.env.GOOGLE_MAPS_API_KEY;
   } else {
     process.env.GOOGLE_MAPS_API_KEY = originalApiKey;
+  }
+  process.env.DOTENV_CONFIG_PATH = emptyEnvPath;
+});
+
+after(() => {
+  if (originalDotenvPath === undefined) {
+    delete process.env.DOTENV_CONFIG_PATH;
+  } else {
+    process.env.DOTENV_CONFIG_PATH = originalDotenvPath;
   }
 });
 
