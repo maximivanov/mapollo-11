@@ -7,31 +7,54 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
-const envPath = process.env.MAPOLLO_DB_PATH?.trim();
-const DB_PATH = envPath && envPath.length > 0 ? path.resolve(envPath) : path.join(DATA_DIR, 'mapollo11.db');
+const DEFAULT_DB_FILENAME = 'mapollo11.db';
 
-const targetDir = path.dirname(DB_PATH);
+const ensureDirectoryExists = (filePath: string): void => {
+  const targetDir = path.dirname(filePath);
+  if (!fs.existsSync(targetDir)) {
+    fs.mkdirSync(targetDir, { recursive: true });
+  }
+};
 
-if (!fs.existsSync(targetDir)) {
-  fs.mkdirSync(targetDir, { recursive: true });
-}
+export const resolveDatabasePath = (overridePath?: string | null): string => {
+  const trimmedOverride = overridePath?.trim();
+  if (trimmedOverride) {
+    return path.resolve(trimmedOverride);
+  }
 
-const db = new Database(DB_PATH);
+  const envPath = process.env.MAPOLLO_DB_PATH?.trim();
+  if (envPath) {
+    return path.resolve(envPath);
+  }
 
-db.pragma('foreign_keys = ON');
+  return path.join(DATA_DIR, DEFAULT_DB_FILENAME);
+};
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS places (
-    place_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    user_ratings_total INTEGER,
-    rating REAL,
-    created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now')),
-    my_status TEXT DEFAULT 'to_review',
-    my_comment TEXT,
-    url TEXT
-  );
-`);
+const initialiseSchema = (db: Database.Database): void => {
+  db.pragma('foreign_keys = ON');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS places (
+      place_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      user_ratings_total INTEGER,
+      rating REAL,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
+      my_status TEXT DEFAULT 'to_review',
+      my_comment TEXT,
+      url TEXT
+    );
+  `);
+};
+
+export const createDatabase = (overridePath?: string | null): Database.Database => {
+  const dbPath = resolveDatabasePath(overridePath ?? null);
+  ensureDirectoryExists(dbPath);
+  const database = new Database(dbPath);
+  initialiseSchema(database);
+  return database;
+};
+
+const db = createDatabase();
 
 export default db;

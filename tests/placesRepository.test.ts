@@ -14,6 +14,8 @@ const placesRepository = await import('../src/placesRepository.js');
 const db = dbModule.default;
 const { upsertPlace, listPlaces, updateStatus, updateComment } = placesRepository;
 
+const { createDatabase, resolveDatabasePath } = dbModule;
+
 beforeEach(() => {
   db.exec('DELETE FROM places;');
 });
@@ -82,4 +84,19 @@ test('listPlaces falls back to default sort for invalid options', () => {
   assert.strictEqual(places.length, 2);
   assert.strictEqual(places[0]?.place_id, 'place-b');
   assert.strictEqual(places[1]?.place_id, 'place-a');
+});
+
+test('createDatabase creates missing directories and resolves paths', () => {
+  const nestedDir = path.join(tempDir, 'nested', 'dbs');
+  const customDbPath = path.join(nestedDir, 'custom.db');
+
+  assert.ok(!fs.existsSync(nestedDir));
+
+  const customDb = createDatabase(customDbPath);
+  try {
+    assert.ok(fs.existsSync(nestedDir));
+    assert.strictEqual(resolveDatabasePath(customDbPath), path.resolve(customDbPath));
+  } finally {
+    customDb.close();
+  }
 });
