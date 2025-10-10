@@ -99,4 +99,35 @@ test('createDatabase creates missing directories and resolves paths', () => {
   } finally {
     customDb.close();
   }
+
+  const reopenedDb = createDatabase(customDbPath);
+  reopenedDb.close();
+});
+
+test('resolveDatabasePath prioritises override, environment, then defaults', () => {
+  const previousEnv = process.env.MAPOLLO_DB_PATH;
+
+  try {
+    const overridePath = path.join(tempDir, 'override.db');
+    assert.strictEqual(resolveDatabasePath(overridePath), path.resolve(overridePath));
+
+    const envPath = path.join(tempDir, 'env.db');
+    process.env.MAPOLLO_DB_PATH = envPath;
+
+    assert.strictEqual(resolveDatabasePath('   '), path.resolve(envPath));
+
+    delete process.env.MAPOLLO_DB_PATH;
+    const defaultPath = resolveDatabasePath(null);
+    const expectedSuffix = path.join('data', 'mapollo11.db');
+    assert.ok(
+      defaultPath.endsWith(expectedSuffix),
+      `Expected default path to end with ${expectedSuffix}, received ${defaultPath}`,
+    );
+  } finally {
+    if (previousEnv === undefined) {
+      delete process.env.MAPOLLO_DB_PATH;
+    } else {
+      process.env.MAPOLLO_DB_PATH = previousEnv;
+    }
+  }
 });
