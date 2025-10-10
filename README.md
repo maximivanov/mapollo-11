@@ -79,6 +79,13 @@ The crawler automatically loads place types from `types.json`. Adjust that file 
 Each saved place records the matched type, making it easy to understand which search category surfaced a result when reviewing
 the database or API responses.
 
+### `types.json`
+
+- Located in the project root, `types.json` contains the array of [Google Places API supported types](https://developers.google.com/maps/documentation/places/web-service/place-types) that the crawler cycles through during a run.
+- You can edit the list to focus on the categories that matter most to you. Removing entries will skip those categories entirely; adding new types (one per string) will expand the crawl.
+- The crawler reads the file once at startup, so restart the command whenever you change it.
+- Use [Google’s documentation](https://developers.google.com/maps/documentation/places/web-service/place-types) to verify valid identifiers before adding them; invalid types will cause the API to return errors.
+
 ### CLI options
 
 | Flag | Description |
