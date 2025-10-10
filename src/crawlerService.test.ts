@@ -12,6 +12,7 @@ import {
   createTiles,
   geocodeArea,
   getStringArg,
+  getStringArrayArg,
   loadTypeConfigs,
   parseArgs,
   parseLatLng,
@@ -66,10 +67,28 @@ test('parseArgs collects key/value pairs and standalone flags', () => {
   assert.deepStrictEqual(args, { area: 'Lisbon', 'dry-run': true, limit: '10' });
 });
 
+test('parseArgs groups repeated keys into arrays', () => {
+  const args = parseArgs(['--query', 'one', '--query', 'two', '--query', 'three']);
+  assert.deepStrictEqual(args, { query: ['one', 'two', 'three'] });
+});
+
+test('parseArgs normalizes repeated boolean flags into arrays', () => {
+  const args = parseArgs(['--flag', '--flag']);
+  assert.deepStrictEqual(args, { flag: ['true'] });
+});
+
 test('getStringArg filters out non-string values', () => {
   assert.strictEqual(getStringArg('hello'), 'hello');
   assert.strictEqual(getStringArg(true), undefined);
+  assert.strictEqual(getStringArg(['a', 'b']), 'b');
   assert.strictEqual(getStringArg(undefined), undefined);
+});
+
+test('getStringArrayArg returns arrays of strings', () => {
+  assert.deepStrictEqual(getStringArrayArg(undefined), undefined);
+  assert.deepStrictEqual(getStringArrayArg('hello'), ['hello']);
+  assert.deepStrictEqual(getStringArrayArg(['a', 'b']), ['a', 'b']);
+  assert.deepStrictEqual(getStringArrayArg(true), []);
 });
 
 test('toHalfStep rounds numbers down to the nearest 0.5 increment', () => {
@@ -396,7 +415,7 @@ test('runCrawler loads tiles, respects filters, and de-duplicates results', asyn
   };
 
   await runCrawler({
-    argv: ['--area', 'Lisbon', '--minRating', '4.7', '--minReviews', '500'],
+    argv: ['--area', 'Lisbon', '--minRating', '4.7', '--minReviews', '500', '--types', 'museum,park'],
     env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
@@ -420,6 +439,84 @@ test('runCrawler loads tiles, respects filters, and de-duplicates results', asyn
   assert.strictEqual(requests.every((call) => call.body.strictTypeFiltering), true);
   assert.strictEqual(requests.every((call) => call.body.rankPreference === 'RELEVANCE'), true);
   assert.ok(logs.some((entry) => entry.includes('Loaded 2 place types.')));
+});
+
+test('runCrawler prioritizes --query searches and omits included types', async () => {
+  const saved: PlaceUpsertInput[] = [];
+  const requests: SearchTextRequest[] = [];
+
+  const fetchStub: FetchLike = async (input, init) => {
+    const url = String(input);
+    if (url.includes('geocode')) {
+      return makeJsonResponse({
+        status: 'OK',
+        results: [
+          {
+            geometry: {
+              viewport: {
+                northeast: { lat: 38.7205, lng: -9.1385 },
+                southwest: { lat: 38.7195, lng: -9.1395 },
+              },
+            },
+          },
+        ],
+      });
+    }
+
+    const body = JSON.parse(init?.body as string) as SearchTextRequest;
+    requests.push(body);
+    const index = requests.length;
+    return makeJsonResponse({
+      places: [
+        {
+          id: `place-${index}`,
+          displayName: { text: `Place ${index}` },
+          rating: 4.8,
+          userRatingCount: 750,
+          googleMapsUri: `https://maps.google.com/?cid=${index}`,
+        },
+      ],
+    });
+  };
+
+  await runCrawler({
+    argv: [
+      '--area',
+      'Lisbon, Portugal',
+      '--minRating',
+      '0',
+      '--minReviews',
+      '0',
+      '--query',
+      'things to do',
+      '--query',
+      'coffee',
+      '--types',
+      'museum',
+    ],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
+    deps: {
+      fetch: fetchStub,
+      upsertPlace: (place) => saved.push(place),
+      readFile: async () => {
+        throw new Error('should not load types file when --query is provided');
+      },
+      sleep: async () => {},
+    },
+  });
+
+  assert.strictEqual(saved.length, 2);
+  assert.deepStrictEqual(
+    saved.map((place) => ({ id: place.place_id, type: place.place_type })),
+    [
+      { id: 'place-1', type: 'things to do' },
+      { id: 'place-2', type: 'coffee' },
+    ],
+  );
+  assert.strictEqual(requests.length, 2);
+  assert.ok(requests.every((request) => request.includedType === undefined));
+  assert.ok(requests.every((request) => request.strictTypeFiltering === undefined));
+  assert.ok(requests.every((request) => request.languageCode === 'pt-PT'));
 });
 
 test('runCrawler filters place types via --types and warns about unknown entries', async () => {
@@ -536,10 +633,56 @@ test('runCrawler rejects when --types does not include any non-empty values', as
   );
 });
 
-test('runCrawler rejects when API key or bounds are missing', async () => {
+test('runCrawler rejects when neither --query nor --types is provided', async () => {
   await assert.rejects(
     runCrawler({
       argv: ['--area', 'Lisbon'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof CrawlerConfigError);
+      assert.ok(/Provide either --query or --types/.test((error as Error).message));
+      return true;
+    },
+  );
+});
+
+test('runCrawler rejects when --query is provided without values', async () => {
+  await assert.rejects(
+    runCrawler({
+      argv: ['--area', 'Lisbon', '--query'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof CrawlerConfigError);
+      assert.ok(/Provide at least one query via --query/.test((error as Error).message));
+      return true;
+    },
+  );
+});
+
+test('runCrawler rejects when API key or bounds are missing', async () => {
+  await assert.rejects(
+    runCrawler({
+      argv: ['--area', 'Lisbon', '--types', 'museum'],
       env: {},
       deps: {
         fetch: async () => {
@@ -560,7 +703,7 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: [],
+      argv: ['--types', 'museum'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
@@ -581,7 +724,7 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--area', 'Lisbon', '--tile-m', '-10'],
+      argv: ['--area', 'Lisbon', '--tile-m', '-10', '--types', 'museum'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
@@ -598,7 +741,7 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--center', '0,0', '--square-m', '0'],
+      argv: ['--center', '0,0', '--square-m', '0', '--types', 'museum'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
@@ -615,7 +758,7 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--center', '0,0', '--minRating', 'not-a-number'],
+      argv: ['--center', '0,0', '--minRating', 'not-a-number', '--types', 'museum'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
@@ -632,7 +775,7 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
 
   await assert.rejects(
     runCrawler({
-      argv: ['--center', '0,0', '--minReviews', '-5'],
+      argv: ['--center', '0,0', '--minReviews', '-5', '--types', 'museum'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: async () => {
@@ -679,7 +822,7 @@ test('runCrawler expands point geocodes into a square envelope', async () => {
   };
 
   await runCrawler({
-    argv: ['--area', 'Point City', '--square-m', '20000'],
+    argv: ['--area', 'Point City', '--square-m', '20000', '--types', 'museum'],
     env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
@@ -748,7 +891,7 @@ test('runCrawler handles center-based pagination, subdivisions, and API errors',
   };
 
   await runCrawler({
-    argv: ['--center', '0,0', '--square-m', '400', '--tile-m', '200'],
+    argv: ['--center', '0,0', '--square-m', '400', '--tile-m', '200', '--types', 'museum'],
     env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
@@ -776,7 +919,7 @@ test('runCrawler reports missing geocode results when no fallback is provided', 
 
   await assert.rejects(
     runCrawler({
-      argv: ['--area', 'Unknownville'],
+      argv: ['--area', 'Unknownville', '--types', 'museum'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: fetchStub,
@@ -833,7 +976,7 @@ test('runCrawler handles sparse API responses and continues after recoverable er
   };
 
   await runCrawler({
-    argv: ['--center', '0,0', '--minRating', '0', '--minReviews', '0'],
+    argv: ['--center', '0,0', '--minRating', '0', '--minReviews', '0', '--types', 'museum'],
     env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
@@ -872,7 +1015,7 @@ test('runCrawler uses default helpers when optional dependencies are omitted and
   };
 
   await runCrawler({
-    argv: ['--center', '0,0', '--tile-m', '100', '--square-m', '200'],
+    argv: ['--center', '0,0', '--tile-m', '100', '--square-m', '200', '--types', 'museum'],
     env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
