@@ -133,10 +133,12 @@ export function listPlaces({ sortBy = 'created_at', sortOrder = 'desc' }: ListPl
   return listPlacesStmt.all({ sort_by: sortColumn, sort_order: order });
 }
 
-export function updateStatus(placeId: string, status: string): void {
-  updateStatusStmt.run({ place_id: placeId, triage_status: status });
+export function updateStatus(placeId: string, status: string): boolean {
+  const result = updateStatusStmt.run({ place_id: placeId, triage_status: status });
+  return result.changes > 0;
 }
 
-export function updateComment(placeId: string, comment: string | null): void {
-  updateCommentStmt.run({ place_id: placeId, triage_comment: comment });
+export function updateComment(placeId: string, comment: string | null): boolean {
+  const result = updateCommentStmt.run({ place_id: placeId, triage_comment: comment });
+  return result.changes > 0;
 }

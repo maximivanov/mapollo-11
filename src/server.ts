@@ -45,7 +45,10 @@ app.patch<{ placeId: string }, unknown, UpdateStatusBody>(
     }
 
     try {
-      updateStatus(placeId, triageStatus);
+      const updated = updateStatus(placeId, triageStatus.trim());
+      if (!updated) {
+        return res.status(404).json({ error: 'Place not found' });
+      }
       return res.json({ success: true });
     } catch (error) {
       console.error('Failed to update status', error);
@@ -65,7 +68,10 @@ app.patch<{ placeId: string }, unknown, UpdateCommentBody>(
     const triageComment = req.body?.triage_comment;
 
     try {
-      updateComment(placeId, triageComment ?? null);
+      const updated = updateComment(placeId, triageComment ?? null);
+      if (!updated) {
+        return res.status(404).json({ error: 'Place not found' });
+      }
       return res.json({ success: true });
     } catch (error) {
       console.error('Failed to update comment', error);
