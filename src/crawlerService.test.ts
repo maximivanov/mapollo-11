@@ -4,12 +4,18 @@ import { afterEach, test } from 'node:test';
 
 import {
   CrawlerConfigError,
+  buildSquareAroundCenter,
   callPlacesApi,
+  createTiles,
+  geocodeArea,
   getStringArg,
+  loadTypeConfigs,
   parseArgs,
-  resolveLocationRestriction,
+  parseLatLng,
+  createDefaultRunnerFactory,
   runCrawler,
   runCrawlerCli,
+  subdivideTile,
   toHalfStep,
   type FetchLike,
   type Logger,
@@ -21,15 +27,15 @@ import type { PlaceUpsertInput } from './placesRepository.js';
 
 const originalApiKey = process.env.GOOGLE_MAPS_API_KEY;
 
-const makeJsonResponse = (
-  data: unknown,
+const makeJsonResponse = <T>(
+  data: T,
   options: { ok?: boolean; status?: number; text?: string } = {},
 ): Response =>
   ({
     ok: options.ok ?? true,
     status: options.status ?? 200,
     async json() {
-      return data as SearchTextResponse;
+      return data as unknown;
     },
     async text() {
       return options.text ?? JSON.stringify(data);
@@ -37,8 +43,8 @@ const makeJsonResponse = (
   }) as unknown as Response;
 
 test('parseArgs collects key/value pairs and standalone flags', () => {
-  const args = parseArgs(['--query', 'coffee', '--dry-run', '--limit', '10', 'ignored']);
-  assert.deepStrictEqual(args, { query: 'coffee', 'dry-run': true, limit: '10' });
+  const args = parseArgs(['--area', 'Lisbon', '--dry-run', '--limit', '10', 'ignored']);
+  assert.deepStrictEqual(args, { area: 'Lisbon', 'dry-run': true, limit: '10' });
 });
 
 test('getStringArg filters out non-string values', () => {
@@ -51,6 +57,201 @@ test('toHalfStep rounds numbers down to the nearest 0.5 increment', () => {
   assert.strictEqual(toHalfStep(4.2), 4);
   assert.strictEqual(toHalfStep(4.9), 4.5);
   assert.strictEqual(toHalfStep(5.0), 5);
+});
+
+test('parseLatLng parses coordinates and rejects malformed input', () => {
+  assert.deepStrictEqual(parseLatLng('38.72,-9.14'), { latitude: 38.72, longitude: -9.14 });
+  assert.throws(() => parseLatLng('invalid'), /Invalid lat,lng pair/);
+});
+
+test('buildSquareAroundCenter produces symmetric bounds', () => {
+  const center = { latitude: 38.72, longitude: -9.14 };
+  const square = buildSquareAroundCenter(center, 20_000);
+  const latMid = (square.low.latitude + square.high.latitude) / 2;
+  const lonMid = (square.low.longitude + square.high.longitude) / 2;
+  assert.ok(Math.abs(latMid - center.latitude) < 1e-6);
+  assert.ok(Math.abs(lonMid - center.longitude) < 1e-6);
+  assert.ok(square.high.latitude > square.low.latitude);
+  assert.ok(square.high.longitude > square.low.longitude);
+});
+
+test('buildSquareAroundCenter rejects non-positive square sizes', () => {
+  assert.throws(
+    () => buildSquareAroundCenter({ latitude: 0, longitude: 0 }, 0),
+    /Square size must be greater than 0/,
+  );
+});
+
+test('createTiles builds a grid covering the bounds', () => {
+  const tiles = createTiles(
+    {
+      low: { latitude: 0, longitude: 0 },
+      high: { latitude: 0.002, longitude: 0.002 },
+    },
+    200,
+  );
+  assert.strictEqual(tiles.length, 4);
+  assert.deepStrictEqual(tiles[0]?.id, '0:0');
+  assert.strictEqual(tiles.every((tile) => tile.depth === 0), true);
+});
+
+test('createTiles rejects non-positive tile sizes', () => {
+  assert.throws(
+    () =>
+      createTiles(
+        {
+          low: { latitude: 0, longitude: 0 },
+          high: { latitude: 1, longitude: 1 },
+        },
+        0,
+      ),
+    /Tile size must be greater than 0/,
+  );
+});
+
+test('createTiles falls back to a single tile when bounds collapse', () => {
+  const tiles = createTiles(
+    {
+      low: { latitude: 1, longitude: 1 },
+      high: { latitude: 1, longitude: 1 },
+    },
+    200,
+  );
+  assert.strictEqual(tiles.length, 1);
+  assert.deepStrictEqual(tiles[0]?.bounds.low, { latitude: 1, longitude: 1 });
+  assert.deepStrictEqual(tiles[0]?.bounds.high, { latitude: 1, longitude: 1 });
+});
+
+test('subdivideTile splits a tile into four quadrants', () => {
+  const subtiles = subdivideTile({
+    id: '0:0',
+    depth: 0,
+    bounds: {
+      low: { latitude: 0, longitude: 0 },
+      high: { latitude: 1, longitude: 1 },
+    },
+  });
+  assert.strictEqual(subtiles.length, 4);
+  assert.ok(subtiles.every((tile) => tile.depth === 1));
+});
+
+test('subdivideTile returns no tiles when the area collapses', () => {
+  const subtiles = subdivideTile({
+    id: '0:0',
+    depth: 0,
+    bounds: {
+      low: { latitude: 1, longitude: 1 },
+      high: { latitude: 1, longitude: 1 },
+    },
+  });
+  assert.deepStrictEqual(subtiles, []);
+});
+
+test('loadTypeConfigs parses string and object entries', async () => {
+  const readFile = async () =>
+    '["museum", {"includedType": "park", "textQuery": "beautiful parks"}, {"includedType": "library", "query": "great libraries"}, null]';
+  const types = await loadTypeConfigs(readFile, '/path/types.json');
+  assert.deepStrictEqual(types, [
+    { includedType: 'museum', textQuery: 'museum' },
+    { includedType: 'park', textQuery: 'beautiful parks' },
+    { includedType: 'library', textQuery: 'great libraries' },
+  ]);
+});
+
+test('loadTypeConfigs rejects invalid payloads', async () => {
+  await assert.rejects(
+    loadTypeConfigs(async () => '{', '/path/types.json'),
+    /Failed to parse types file/,
+  );
+  await assert.rejects(
+    loadTypeConfigs(async () => '{}', '/path/types.json'),
+    /Types file must contain a JSON array/,
+  );
+  await assert.rejects(
+    loadTypeConfigs(async () => '[]', '/path/types.json'),
+    /No valid place types/,
+  );
+});
+
+test('geocodeArea prefers viewport bounds and falls back to points', async () => {
+  const responses: Response[] = [
+    makeJsonResponse({
+      status: 'OK',
+      results: [
+        {
+          geometry: {
+            viewport: {
+              northeast: { lat: 10.5, lng: 20.5 },
+              southwest: { lat: 10.1, lng: 20.1 },
+            },
+          },
+        },
+      ],
+    }),
+    makeJsonResponse({
+      status: 'OK',
+      results: [
+        {
+          geometry: {
+            location: { lat: 11.1, lng: 22.2 },
+          },
+        },
+      ],
+    }),
+    makeJsonResponse({
+      status: 'OK',
+      results: [
+        {
+          geometry: {},
+        },
+      ],
+    }),
+    makeJsonResponse({ status: 'OK', results: [] }),
+  ];
+
+  const fetchStub: FetchLike = async () => {
+    const response = responses.shift();
+    if (!response) throw new Error('Unexpected fetch');
+    return response;
+  };
+
+  const viewport = await geocodeArea(fetchStub, 'key', 'Area');
+  assert.deepStrictEqual(viewport, {
+    low: { latitude: 10.1, longitude: 20.1 },
+    high: { latitude: 10.5, longitude: 20.5 },
+  });
+
+  const point = await geocodeArea(fetchStub, 'key', 'Point');
+  assert.deepStrictEqual(point, {
+    low: { latitude: 11.1, longitude: 22.2 },
+    high: { latitude: 11.1, longitude: 22.2 },
+  });
+
+  const missingGeometry = await geocodeArea(fetchStub, 'key', 'Missing');
+  assert.strictEqual(missingGeometry, undefined);
+
+  const noResults = await geocodeArea(fetchStub, 'key', 'Empty');
+  assert.strictEqual(noResults, undefined);
+});
+
+test('geocodeArea throws when the API indicates a failure', async () => {
+  const fetchStub: FetchLike = async () =>
+    makeJsonResponse({ status: 'ZERO_RESULTS', error_message: 'not found', results: [] });
+
+  await assert.rejects(
+    geocodeArea(fetchStub, 'key', 'Nowhere'),
+    /Geocoding API failed: not found/,
+  );
+});
+
+test('geocodeArea throws when the HTTP response is unsuccessful', async () => {
+  const fetchStub: FetchLike = async () =>
+    makeJsonResponse({ error: 'bad' }, { ok: false, status: 403, text: 'bad' });
+
+  await assert.rejects(
+    geocodeArea(fetchStub, 'key', 'Broken'),
+    /Geocoding API error \(403\): bad/,
+  );
 });
 
 test('callPlacesApi posts the search payload and returns the parsed response', async () => {
@@ -78,400 +279,110 @@ test('callPlacesApi throws for unsuccessful responses', async () => {
   );
 });
 
-test('resolveLocationRestriction prefers viewport bounds when available', async () => {
-  const logs: string[] = [];
-  const warns: string[] = [];
-  const errors: string[] = [];
-  const logger: Logger = {
-    log: (...args) => logs.push(args.join(' ')),
-    warn: (...args) => warns.push(args.join(' ')),
-    error: (...args) => errors.push(args.join(' ')),
-  };
-
-  const callApi = async (request: SearchTextRequest, fieldMask: string): Promise<SearchTextResponse> => {
-    assert.strictEqual(request.textQuery, 'Lisbon');
-    assert.strictEqual(request.pageSize, 1);
-    assert.strictEqual(fieldMask, 'places.displayName,places.location,places.viewport');
-    return {
-      places: [
-        {
-          displayName: { text: 'Lisboa' },
-          viewport: {
-            low: { latitude: 38.713, longitude: -9.1403 },
-            high: { latitude: 38.748, longitude: -9.0903 },
-          },
-        },
-      ],
-    };
-  };
-
-  const restriction = await resolveLocationRestriction(callApi, 'Lisbon', logger);
-  assert.deepStrictEqual(restriction, {
-    rectangle: {
-      low: { latitude: 38.713, longitude: -9.1403 },
-      high: { latitude: 38.748, longitude: -9.0903 },
-    },
-  });
-  assert.strictEqual(warns.length, 0);
-  assert.strictEqual(errors.length, 0);
-  assert.ok(logs.some((entry) => entry.includes('Using viewport for Lisboa')));
-});
-
-test('resolveLocationRestriction falls back, warns, and logs errors for failures', async () => {
-  const logs: string[] = [];
-  const warns: string[] = [];
-  const errors: string[] = [];
-  const logger: Logger = {
-    log: (...args) => logs.push(args.join(' ')),
-    warn: (...args) => warns.push(args.join(' ')),
-    error: (...args) => errors.push(args.join(' ')),
-  };
-
-  const viewportFallback = await resolveLocationRestriction(
-    async () => ({
-      places: [
-        {
-          viewport: {
-            low: { latitude: 10.1, longitude: 20.2 },
-            high: { latitude: 10.5, longitude: 20.6 },
-          },
-        },
-      ],
-    }),
-    'Fallback City',
-    logger,
-  );
-  assert.deepStrictEqual(viewportFallback, {
-    rectangle: {
-      low: { latitude: 10.1, longitude: 20.2 },
-      high: { latitude: 10.5, longitude: 20.6 },
-    },
-  });
-
-  const pointRestriction = await resolveLocationRestriction(
-    async () => ({
-      places: [
-        {
-          displayName: { text: 'Point Landmark' },
-          location: { latitude: 1.23, longitude: 3.21 },
-        },
-      ],
-    }),
-    'Point City',
-    logger,
-  );
-  assert.deepStrictEqual(pointRestriction, {
-    rectangle: {
-      low: { latitude: 1.23, longitude: 3.21 },
-      high: { latitude: 1.23, longitude: 3.21 },
-    },
-  });
-
-  const namelessPoint = await resolveLocationRestriction(
-    async () => ({
-      places: [
-        {
-          location: { latitude: 2.22, longitude: 3.33 },
-        },
-      ],
-    }),
-    'Nameless Point',
-    logger,
-  );
-  assert.deepStrictEqual(namelessPoint, {
-    rectangle: {
-      low: { latitude: 2.22, longitude: 3.33 },
-      high: { latitude: 2.22, longitude: 3.33 },
-    },
-  });
-
-  const noGeometry = await resolveLocationRestriction(
-    async () => ({
-      places: [
-        {
-          displayName: { text: 'Nowhere' },
-        },
-      ],
-    }),
-    'Nowhere',
-    logger,
-  );
-  assert.strictEqual(noGeometry, undefined);
-
-  const noResults = await resolveLocationRestriction(async () => ({ places: [] }), 'Empty', logger);
-  assert.strictEqual(noResults, undefined);
-
-  const failure = await resolveLocationRestriction(
-    async () => {
-      throw new Error('boom');
-    },
-    'Failure City',
-    logger,
-  );
-  assert.strictEqual(failure, undefined);
-
-  assert.ok(logs.some((entry) => entry.includes('Using viewport for Fallback City')));
-  assert.ok(logs.some((entry) => entry.includes('Using point location for Point Landmark')));
-  assert.ok(logs.some((entry) => entry.includes('Using point location for Nameless Point')));
-  assert.ok(warns.some((entry) => entry.includes('No viewport or location found')));
-  assert.ok(warns.some((entry) => entry.includes('No places found for location "Empty".')));
-  assert.ok(errors.some((entry) => entry.includes('Failure City')));
-});
-
-test('runCrawler processes pages, filters places, and saves matches', async () => {
+test('runCrawler loads tiles, respects filters, and de-duplicates results', async () => {
   const logs: string[] = [];
   const logger: Logger = {
     log: (...args) => logs.push(args.join(' ')),
     warn: () => {},
-    error: () => {},
+    error: (...args) => logs.push(args.join(' ')),
   };
   const saved: PlaceUpsertInput[] = [];
-  const sleepCalls: number[] = [];
-
-  interface FetchCall {
-    url: string;
-    body: SearchTextRequest;
-  }
-  const fetchCalls: FetchCall[] = [];
-
-  const responses: Response[] = [
-    makeJsonResponse({
-      places: [
-        {
-          displayName: { text: 'Viewport City' },
-          viewport: {
-            low: { latitude: 40.1, longitude: -8.5 },
-            high: { latitude: 40.4, longitude: -8.1 },
-          },
-        },
-      ],
-    }),
-    makeJsonResponse({
-      places: [
-        {},
-        {
-          id: 'skip-1',
-          displayName: { text: 'Low Rated' },
-          rating: 4.2,
-          userRatingCount: 150,
-        },
-        {
-          id: 'save-1',
-          displayName: { text: 'Café Prime' },
-          rating: 4.8,
-          userRatingCount: 180,
-        },
-      ],
-      nextPageToken: 'token-1',
-    }),
-    makeJsonResponse({
-      places: [
-        {
-          id: 'save-2',
-          displayName: { text: 'Café Secundo' },
-          rating: 4.9,
-          userRatingCount: 220,
-        },
-      ],
-    }),
-  ];
+  const requests: Array<{ url: string; body: SearchTextRequest }> = [];
 
   const fetchStub: FetchLike = async (input, init) => {
-    const body = init?.body ? (JSON.parse(init.body as string) as SearchTextRequest) : undefined;
-    fetchCalls.push({ url: String(input), body: body! });
-    const response = responses.shift();
-    if (!response) {
-      throw new Error('Unexpected fetch call');
+    const url = String(input);
+    if (url.includes('geocode')) {
+      return makeJsonResponse({
+        status: 'OK',
+        results: [
+          {
+            geometry: {
+              viewport: {
+                northeast: { lat: 0.0005, lng: 0.0005 },
+                southwest: { lat: 0, lng: 0 },
+              },
+            },
+          },
+        ],
+      });
     }
-    return response;
-  };
 
-  await runCrawler({
-    argv: [
-      '--apiKey',
-      'demo-key',
-      '--query',
-      'Best cafés',
-      '--location',
-      'Viewport City',
-      '--minRating',
-      '4.7',
-      '--minReviews',
-      '150',
-      '--type',
-      'cafe',
-      '--language',
-      'pt',
-      '--region',
-      'PT',
-    ],
-    env: {},
-    deps: {
-      fetch: fetchStub,
-      upsertPlace: (place) => saved.push(place),
-      console: logger,
-      sleep: async (ms) => {
-        sleepCalls.push(ms);
-      },
-    },
-  });
+    const body = JSON.parse(init?.body as string) as SearchTextRequest;
+    requests.push({ url, body });
 
-  assert.strictEqual(saved.length, 2);
-  assert.deepStrictEqual(saved[0]?.place_id, 'save-1');
-  assert.deepStrictEqual(saved[1]?.place_id, 'save-2');
-  assert.deepStrictEqual(sleepCalls, [1500]);
+    if (body.includedType === 'museum') {
+      return makeJsonResponse({
+        places: [
+          {
+            id: 'place-1',
+            displayName: { text: 'Grand Museum' },
+            rating: 4.8,
+            userRatingCount: 900,
+            googleMapsUri: 'https://maps.google.com/?cid=1',
+          },
+          {
+            id: 'place-2',
+            displayName: { text: 'Small Museum' },
+            rating: 4.9,
+            userRatingCount: 100,
+          },
+          {
+            displayName: { text: 'Mystery Museum' },
+            rating: 5,
+            userRatingCount: 1000,
+          },
+          {
+            id: 'place-3',
+            displayName: { text: 'Tourist Trap' },
+            rating: 4.0,
+            userRatingCount: 1200,
+          },
+        ],
+      });
+    }
 
-  assert.strictEqual(fetchCalls.length, 3);
-  assert.ok(fetchCalls[0]!.url.includes('places:searchText'));
-  assert.strictEqual(fetchCalls[1]!.body.textQuery, 'Best cafés');
-  assert.strictEqual(fetchCalls[1]!.body.locationRestriction?.rectangle.low.latitude, 40.1);
-  assert.strictEqual(fetchCalls[1]!.body.minRating, 4.5);
-  assert.strictEqual(fetchCalls[2]!.body.pageToken, 'token-1');
-
-  assert.ok(logs.some((entry) => entry.includes('Saving Café Prime')));
-  assert.ok(logs.some((entry) => entry.includes('No more results. Crawl finished.')));
-});
-
-test('runCrawler warns when location bounds are unavailable and respects maxPages', async () => {
-  const warns: string[] = [];
-  const logs: string[] = [];
-  const logger: Logger = {
-    log: (...args) => logs.push(args.join(' ')),
-    warn: (...args) => warns.push(args.join(' ')),
-    error: () => {},
-  };
-
-  const responses: Response[] = [
-    makeJsonResponse({ places: [] }),
-    makeJsonResponse({ places: [], nextPageToken: 'token-2' }),
-  ];
-
-  const fetchStub: FetchLike = async () => {
-    const response = responses.shift();
-    if (!response) throw new Error('Unexpected fetch call');
-    return response;
-  };
-
-  await runCrawler({
-    argv: ['--apiKey', 'key', '--location', 'Unknown', '--query', 'Fallback', '--maxPages', '1'],
-    env: {},
-    deps: {
-      fetch: fetchStub,
-      upsertPlace: () => {
-        throw new Error('Should not save');
-      },
-      console: logger,
-      sleep: async () => {
-        throw new Error('Should not sleep when breaking early');
-      },
-    },
-  });
-
-  assert.ok(warns.some((entry) => entry.includes('Continuing without a location restriction.')));
-  assert.ok(logs.some((entry) => entry.includes('Reached max pages limit. Stopping crawl.')));
-});
-
-test('runCrawler logs API failures and stops pagination', async () => {
-  const errors: string[] = [];
-  const logger: Logger = {
-    log: () => {},
-    warn: () => {},
-    error: (...args) => errors.push(args.join(' ')),
-  };
-
-  const responses: Array<Response | string> = [
-    makeJsonResponse({
+    return makeJsonResponse({
       places: [
         {
-          id: 'keep-going',
-          displayName: { text: 'First Place' },
-          rating: 5,
-          userRatingCount: 200,
+          id: 'place-1',
+          displayName: { text: 'Grand Museum' },
+          rating: 4.9,
+          userRatingCount: 950,
         },
       ],
-      nextPageToken: 'token-3',
-    }),
-    'network-down',
-  ];
-
-  const fetchStub: FetchLike = async () => {
-    const response = responses.shift();
-    if (!response) throw new Error('Unexpected fetch call');
-    if (typeof response === 'string') {
-      throw response;
-    }
-    return response;
+    });
   };
 
-  const saved: PlaceUpsertInput[] = [];
-
   await runCrawler({
-    argv: ['--apiKey', 'key', '--query', 'Resilient'],
+    argv: ['--apiKey', 'demo', '--area', 'Lisbon', '--minRating', '4.7', '--minReviews', '500'],
     env: {},
     deps: {
       fetch: fetchStub,
       upsertPlace: (place) => saved.push(place),
       console: logger,
       sleep: async () => {},
+      readFile: async () => '["museum", "park"]',
     },
   });
 
   assert.strictEqual(saved.length, 1);
-  assert.ok(errors.some((entry) => entry.includes('Error fetching places: network-down')));
-});
-
-test('runCrawler reports detailed API errors when fetch succeeds with error payloads', async () => {
-  const errors: string[] = [];
-  const logger: Logger = {
-    log: () => {},
-    warn: () => {},
-    error: (...args) => errors.push(args.join(' ')),
-  };
-
-  const responses: Response[] = [
-    makeJsonResponse({
-      places: [
-        {
-          id: 'keep-going',
-          displayName: { text: 'First Place' },
-          rating: 5,
-          userRatingCount: 200,
-        },
-      ],
-      nextPageToken: 'token-err',
-    }),
-    makeJsonResponse({ error: 'fail' }, { ok: false, status: 500, text: 'fail' }),
-  ];
-
-  const fetchStub: FetchLike = async () => {
-    const response = responses.shift();
-    if (!response) throw new Error('Unexpected fetch call');
-    return response;
-  };
-
-  const saved: PlaceUpsertInput[] = [];
-
-  await runCrawler({
-    argv: ['--apiKey', 'key', '--query', 'Resilient'],
-    env: {},
-    deps: {
-      fetch: fetchStub,
-      upsertPlace: (place) => saved.push(place),
-      console: logger,
-      sleep: async () => {},
-    },
+  assert.deepStrictEqual(saved[0], {
+    place_id: 'place-1',
+    name: 'Grand Museum',
+    user_ratings_total: 900,
+    rating: 4.8,
+    url: 'https://maps.google.com/?cid=1',
   });
-
-  assert.strictEqual(saved.length, 1);
-  assert.ok(
-    errors.some((entry) => entry.includes('Error fetching places: Places API error (500): fail')),
-  );
+  assert.strictEqual(requests.length, 2);
+  assert.strictEqual(requests.every((call) => call.body.strictTypeFiltering), true);
+  assert.strictEqual(requests.every((call) => call.body.rankPreference === 'RELEVANCE'), true);
+  assert.ok(logs.some((entry) => entry.includes('Loaded 2 place types.')));
 });
 
-test('runCrawler rejects when API key is missing', async () => {
+test('runCrawler rejects when API key or bounds are missing', async () => {
   await assert.rejects(
     runCrawler({
-      argv: ['--query', 'Coffee'],
+      argv: ['--area', 'Lisbon'],
       env: {},
       deps: {
         fetch: async () => {
@@ -480,6 +391,7 @@ test('runCrawler rejects when API key is missing', async () => {
         upsertPlace: () => {
           throw new Error('should not save');
         },
+        readFile: async () => '["museum"]',
       },
     }),
     (error: unknown) => {
@@ -488,12 +400,10 @@ test('runCrawler rejects when API key is missing', async () => {
       return true;
     },
   );
-});
 
-test('runCrawler rejects when query is not provided', async () => {
   await assert.rejects(
     runCrawler({
-      argv: ['--apiKey', 'key'],
+      argv: ['--apiKey', 'demo'],
       env: {},
       deps: {
         fetch: async () => {
@@ -502,115 +412,219 @@ test('runCrawler rejects when query is not provided', async () => {
         upsertPlace: () => {
           throw new Error('should not save');
         },
+        readFile: async () => '["museum"]',
       },
     }),
     (error: unknown) => {
       assert.ok(error instanceof CrawlerConfigError);
-      assert.ok(/Missing query/.test((error as Error).message));
+      assert.ok(/Provide either --area or --center/.test((error as Error).message));
       return true;
     },
   );
+
+  await assert.rejects(
+    runCrawler({
+      argv: ['--apiKey', 'demo', '--area', 'Lisbon', '--tile-m', '-10'],
+      env: {},
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    /Tile size/,
+  );
+
+  await assert.rejects(
+    runCrawler({
+      argv: ['--apiKey', 'demo', '--center', '0,0', '--square-m', '0'],
+      env: {},
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    /Square size/,
+  );
 });
 
-test('runCrawler derives a default query when only location is provided', async () => {
+test('runCrawler expands point geocodes into a square envelope', async () => {
+  const logs: string[] = [];
   const requests: SearchTextRequest[] = [];
+
   const fetchStub: FetchLike = async (input, init) => {
-    const body = init?.body ? (JSON.parse(init.body as string) as SearchTextRequest) : undefined;
-    if (body) {
-      requests.push(body);
+    const url = String(input);
+    if (url.includes('geocode')) {
+      return makeJsonResponse({
+        status: 'OK',
+        results: [
+          {
+            geometry: {
+              location: { lat: 5, lng: 6 },
+            },
+          },
+        ],
+      });
     }
-    if (requests.length === 1) {
-      return makeJsonResponse({ places: [] });
-    }
-    if (requests.length === 2) {
-      return makeJsonResponse({ places: [] });
-    }
-    throw new Error('Unexpected fetch call');
+
+    const body = JSON.parse(init?.body as string) as SearchTextRequest;
+    requests.push(body);
+    return makeJsonResponse({ places: [] });
   };
 
   const logger: Logger = {
-    log: () => {},
+    log: (...args) => logs.push(args.join(' ')),
     warn: () => {},
     error: () => {},
   };
 
   await runCrawler({
-    argv: ['--apiKey', 'key', '--location', 'Berlin'],
+    argv: ['--apiKey', 'demo', '--area', 'Point City', '--square-m', '20000'],
     env: {},
     deps: {
       fetch: fetchStub,
       upsertPlace: () => {},
       console: logger,
       sleep: async () => {},
+      readFile: async () => '["museum"]',
     },
   });
 
-  assert.strictEqual(requests[0]?.textQuery, 'Berlin');
-  assert.strictEqual(requests[1]?.textQuery, 'best places in Berlin');
+  assert.ok(logs.some((entry) => entry.includes('Geocoder returned a point')));
+  const rectangle = requests[0]?.locationRestriction?.rectangle;
+  assert.ok(rectangle);
+  assert.notStrictEqual(rectangle!.low.latitude, rectangle!.high.latitude);
+  assert.notStrictEqual(rectangle!.low.longitude, rectangle!.high.longitude);
 });
 
-test('runCrawler uses default logger and sleep when optional deps are omitted', async () => {
-  const originalSetTimeout = globalThis.setTimeout;
-  const timerValues: Array<number | undefined> = [];
-  (globalThis as { setTimeout: typeof setTimeout }).setTimeout = ((callback: (...args: unknown[]) => void, ms?: number) => {
-    timerValues.push(ms);
-    callback();
-    return 0 as unknown as NodeJS.Timeout;
-  }) as typeof setTimeout;
+test('runCrawler handles center-based pagination, subdivisions, and API errors', async () => {
+  const logs: string[] = [];
+  const errors: string[] = [];
+  const saved: PlaceUpsertInput[] = [];
+  const requests: SearchTextRequest[] = [];
 
-  try {
-    const responses: Response[] = [
-      makeJsonResponse({
-        places: [
-          {
-            id: 'default-1',
-            displayName: { text: 'Fallback Place' },
-            rating: 4.9,
-            userRatingCount: 120,
-          },
-          {
-            id: 'default-2',
-            displayName: { text: 'Fallback Zero' },
-          },
-        ],
-        nextPageToken: 'next-default',
-      }),
-      makeJsonResponse({}),
-    ];
+  const makePlaces = (start: number, count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const idNumber = start + index + 1;
+      return {
+        id: `place-${idNumber}`,
+        displayName: { text: `Place ${idNumber}` },
+        rating: 4.8,
+        userRatingCount: 800,
+      };
+    });
 
-    const fetchStub: FetchLike = async () => {
-      const response = responses.shift();
-      if (!response) throw new Error('Unexpected fetch call');
-      return response;
-    };
+  let requestCount = 0;
+  let errorTriggered = false;
+  const fetchStub: FetchLike = async (_input, init) => {
+    const body = JSON.parse(init?.body as string) as SearchTextRequest;
+    requests.push(body);
+    const current = requestCount;
+    requestCount += 1;
 
-    const saved: PlaceUpsertInput[] = [];
+    if (current === 0) {
+      return makeJsonResponse({ places: makePlaces(0, 20), nextPageToken: 'page-2' });
+    }
+    if (current === 1) {
+      return makeJsonResponse({ places: makePlaces(20, 20), nextPageToken: 'page-3' });
+    }
+    if (current === 2) {
+      return makeJsonResponse({ places: makePlaces(40, 20), nextPageToken: 'page-4' });
+    }
+    if (current === 3) {
+      return makeJsonResponse({ places: [] });
+    }
+    if (!errorTriggered) {
+      errorTriggered = true;
+      throw 'network-down';
+    }
+    return makeJsonResponse({ places: [] });
+  };
 
-    await runCrawler({
-      argv: ['--apiKey', 'key', '--query', 'Fallback Run', '--minRating', 'invalid', '--minReviews', 'NaN'],
+  const logger: Logger = {
+    log: (...args) => logs.push(args.join(' ')),
+    warn: (...args) => logs.push(args.join(' ')),
+    error: (...args) => errors.push(args.join(' ')),
+  };
+
+  await runCrawler({
+    argv: [
+      '--apiKey',
+      'demo',
+      '--center',
+      '0,0',
+      '--square-m',
+      '400',
+      '--tile-m',
+      '200',
+      '--language',
+      'en',
+      '--region',
+      'US',
+    ],
+    env: {},
+    deps: {
+      fetch: fetchStub,
+      upsertPlace: (place) => saved.push(place),
+      console: logger,
+      readFile: async () => '["museum"]',
+    },
+  });
+
+  assert.strictEqual(saved.length, 60);
+  assert.ok(logs.some((entry) => entry.includes('Reached pagination cap (3 pages) for this tile/type.')));
+  assert.ok(logs.some((entry) => entry.includes('Tile 0:0 appears dense; subdividing into 4 tiles.')));
+  assert.ok(errors.some((entry) => entry.includes('Error fetching places: network-down')));
+  assert.strictEqual(requests[0]?.languageCode, 'en');
+  assert.strictEqual(requests[0]?.regionCode, 'US');
+});
+
+test('runCrawler reports missing geocode results when no fallback is provided', async () => {
+  const fetchStub: FetchLike = async (input) => {
+    const url = String(input);
+    if (url.includes('geocode')) {
+      return makeJsonResponse({ status: 'OK', results: [] });
+    }
+    throw new Error('Should not request search data');
+  };
+
+  await assert.rejects(
+    runCrawler({
+      argv: ['--apiKey', 'demo', '--area', 'Unknownville', '--minRating', 'oops', '--minReviews', 'oops'],
       env: {},
       deps: {
         fetch: fetchStub,
-        upsertPlace: (place) => saved.push(place),
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
       },
-    });
-
-    assert.deepStrictEqual(
-      saved.map((place) => ({ id: place.place_id, rating: place.rating, reviews: place.user_ratings_total })),
-      [
-        { id: 'default-1', rating: 4.9, reviews: 120 },
-        { id: 'default-2', rating: 0, reviews: 0 },
-      ],
-    );
-    assert.deepStrictEqual(timerValues, [1500]);
-  } finally {
-    (globalThis as { setTimeout: typeof setTimeout }).setTimeout = originalSetTimeout;
-  }
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof CrawlerConfigError);
+      assert.ok(/No geocoding results found for area/.test((error as Error).message));
+      return true;
+    },
+  );
 });
 
 const originalArgv = process.argv.slice();
 const originalExit = process.exit;
 const originalConsoleError = console.error;
+
+test('createDefaultRunnerFactory produces a runner function', async () => {
+  const factory = createDefaultRunnerFactory();
+  assert.strictEqual(typeof factory, 'function');
+  await assert.rejects(factory(), /Missing Google Maps API key/);
+});
 
 afterEach(() => {
   process.argv = originalArgv.slice();

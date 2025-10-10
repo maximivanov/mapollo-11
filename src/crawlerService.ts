@@ -1,3 +1,6 @@
+import { readFile as defaultReadFile } from 'node:fs/promises';
+import path from 'node:path';
+
 import { upsertPlace } from './placesRepository.js';
 import type { PlaceUpsertInput } from './placesRepository.js';
 
@@ -25,11 +28,23 @@ export interface LocationRestriction {
   };
 }
 
+export interface RectangleBounds {
+  low: LatLng;
+  high: LatLng;
+}
+
+export interface Tile {
+  id: string;
+  bounds: RectangleBounds;
+  depth: number;
+}
+
 export interface PlaceResult {
   id?: string;
   displayName?: DisplayName;
   rating?: number;
   userRatingCount?: number;
+  googleMapsUri?: string;
   location?: LatLng;
   viewport?: Viewport;
 }
@@ -42,6 +57,8 @@ export interface SearchTextRequest {
   languageCode?: string;
   regionCode?: string;
   includedType?: string;
+  strictTypeFiltering?: boolean;
+  rankPreference?: 'RELEVANCE' | 'DISTANCE';
   locationRestriction?: LocationRestriction;
 }
 
@@ -100,11 +117,19 @@ export type CallPlacesApi = (
 
 export type UpsertPlaceFn = (place: PlaceUpsertInput) => void;
 
+export type ReadFileFn = (path: string, encoding: 'utf8') => Promise<string>;
+
+export interface TypeConfig {
+  includedType: string;
+  textQuery: string;
+}
+
 export interface CrawlDeps {
   fetch: FetchLike;
   upsertPlace: UpsertPlaceFn;
   console?: Logger;
   sleep?: (ms: number) => Promise<void>;
+  readFile?: ReadFileFn;
 }
 
 export interface RunCrawlerParams {
@@ -114,8 +139,286 @@ export interface RunCrawlerParams {
 }
 
 const SEARCH_TEXT_ENDPOINT = 'https://places.googleapis.com/v1/places:searchText';
+const GEOCODE_ENDPOINT = 'https://maps.googleapis.com/maps/api/geocode/json';
+const METERS_PER_DEGREE_LAT = 111_320;
+const EARTH_RADIUS_METERS = 6_378_137;
+const MAX_PAGES_PER_TILE = 3;
+const EPSILON = 1e-12;
+const DEFAULT_TILE_METERS = 200;
+const DEFAULT_SQUARE_METERS = 20_000;
+const DEFAULT_SLEEP_MS = 300;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
+const toDegrees = (radians: number): number => (radians * 180) / Math.PI;
+
+export function parseLatLng(value: string): LatLng {
+  const [latStr, lonStr] = value.split(',').map((part) => part.trim());
+  const latitude = Number.parseFloat(latStr ?? '');
+  const longitude = Number.parseFloat(lonStr ?? '');
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    throw new CrawlerConfigError(`Invalid lat,lng pair: "${value}".`);
+  }
+  return { latitude, longitude };
+}
+
+export function buildSquareAroundCenter(center: LatLng, squareMeters: number): RectangleBounds {
+  if (!(squareMeters > 0)) {
+    throw new CrawlerConfigError('Square size must be greater than 0.');
+  }
+  const half = squareMeters / 2;
+  const latRadius = toDegrees(half / EARTH_RADIUS_METERS);
+  const latMin = center.latitude - latRadius;
+  const latMax = center.latitude + latRadius;
+  const latRad = toRadians(center.latitude);
+  const lonRadius = toDegrees(half / (EARTH_RADIUS_METERS * Math.max(Math.cos(latRad), EPSILON)));
+  const lonMin = center.longitude - lonRadius;
+  const lonMax = center.longitude + lonRadius;
+  return {
+    low: { latitude: latMin, longitude: lonMin },
+    high: { latitude: latMax, longitude: lonMax },
+  };
+}
+
+export function createTiles(bounds: RectangleBounds, tileMeters: number): Tile[] {
+  if (!(tileMeters > 0)) {
+    throw new CrawlerConfigError('Tile size must be greater than 0.');
+  }
+
+  const tiles: Tile[] = [];
+  const deltaLat = tileMeters / METERS_PER_DEGREE_LAT;
+
+  let row = 0;
+  let lat = bounds.low.latitude;
+  while (lat < bounds.high.latitude - EPSILON) {
+    const nextLat = Math.min(bounds.high.latitude, lat + deltaLat);
+    const rowCenter = (lat + nextLat) / 2;
+    const cosLat = Math.max(Math.cos(toRadians(rowCenter)), EPSILON);
+    const deltaLon = tileMeters / (METERS_PER_DEGREE_LAT * cosLat);
+
+    let col = 0;
+    let lon = bounds.low.longitude;
+    while (lon < bounds.high.longitude - EPSILON) {
+      const nextLon = Math.min(bounds.high.longitude, lon + deltaLon);
+      tiles.push({
+        id: `${row}:${col}`,
+        bounds: {
+          low: { latitude: lat, longitude: lon },
+          high: { latitude: nextLat, longitude: nextLon },
+        },
+        depth: 0,
+      });
+      lon = nextLon;
+      col += 1;
+    }
+
+    lat = nextLat;
+    row += 1;
+  }
+
+  if (tiles.length === 0) {
+    tiles.push({
+      id: '0:0',
+      bounds: {
+        low: { ...bounds.low },
+        high: { ...bounds.high },
+      },
+      depth: 0,
+    });
+  }
+
+  return tiles;
+}
+
+export function subdivideTile(tile: Tile): Tile[] {
+  const { bounds } = tile;
+  const midLat = (bounds.low.latitude + bounds.high.latitude) / 2;
+  const midLon = (bounds.low.longitude + bounds.high.longitude) / 2;
+
+  if (
+    Math.abs(bounds.high.latitude - bounds.low.latitude) < EPSILON ||
+    Math.abs(bounds.high.longitude - bounds.low.longitude) < EPSILON
+  ) {
+    return [];
+  }
+
+  const nextDepth = tile.depth + 1;
+  return [
+    {
+      id: `${tile.id}.0`,
+      depth: nextDepth,
+      bounds: {
+        low: { latitude: bounds.low.latitude, longitude: bounds.low.longitude },
+        high: { latitude: midLat, longitude: midLon },
+      },
+    },
+    {
+      id: `${tile.id}.1`,
+      depth: nextDepth,
+      bounds: {
+        low: { latitude: bounds.low.latitude, longitude: midLon },
+        high: { latitude: midLat, longitude: bounds.high.longitude },
+      },
+    },
+    {
+      id: `${tile.id}.2`,
+      depth: nextDepth,
+      bounds: {
+        low: { latitude: midLat, longitude: bounds.low.longitude },
+        high: { latitude: bounds.high.latitude, longitude: midLon },
+      },
+    },
+    {
+      id: `${tile.id}.3`,
+      depth: nextDepth,
+      bounds: {
+        low: { latitude: midLat, longitude: midLon },
+        high: { latitude: bounds.high.latitude, longitude: bounds.high.longitude },
+      },
+    },
+  ];
+}
+
+const normalizeTypeEntry = (entry: unknown): TypeConfig | undefined => {
+  if (typeof entry === 'string' && entry.trim()) {
+    const includedType = entry.trim();
+    return {
+      includedType,
+      textQuery: includedType.replace(/_/g, ' '),
+    };
+  }
+
+  if (typeof entry === 'object' && entry && 'includedType' in entry) {
+    const cast = entry as { includedType?: unknown; textQuery?: unknown; query?: unknown };
+    if (typeof cast.includedType === 'string' && cast.includedType.trim()) {
+      const queryValue =
+        typeof cast.textQuery === 'string' && cast.textQuery.trim()
+          ? cast.textQuery.trim()
+          : typeof cast.query === 'string' && cast.query.trim()
+            ? cast.query.trim()
+            : cast.includedType.replace(/_/g, ' ');
+      return {
+        includedType: cast.includedType.trim(),
+        textQuery: queryValue,
+      };
+    }
+  }
+
+  return undefined;
+};
+
+export async function loadTypeConfigs(
+  readFile: ReadFileFn,
+  filePath: string,
+): Promise<TypeConfig[]> {
+  const contents = await readFile(filePath, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(contents);
+  } catch (error) {
+    throw new CrawlerConfigError(`Failed to parse types file at ${filePath}: ${error}`);
+  }
+
+  if (!Array.isArray(parsed)) {
+    throw new CrawlerConfigError('Types file must contain a JSON array.');
+  }
+
+  const types: TypeConfig[] = [];
+  for (const entry of parsed) {
+    const normalized = normalizeTypeEntry(entry);
+    if (normalized) {
+      types.push(normalized);
+    }
+  }
+
+  if (types.length === 0) {
+    throw new CrawlerConfigError('No valid place types found in types file.');
+  }
+
+  return types;
+}
+
+interface GeocodeViewport {
+  northeast?: { lat?: number; lng?: number };
+  southwest?: { lat?: number; lng?: number };
+}
+
+interface GeocodeGeometry {
+  viewport?: GeocodeViewport;
+  location?: { lat?: number; lng?: number };
+}
+
+interface GeocodeResult {
+  geometry?: GeocodeGeometry;
+}
+
+interface GeocodeResponse {
+  status: string;
+  results: GeocodeResult[];
+  error_message?: string;
+}
+
+export async function geocodeArea(
+  fetchFn: FetchLike,
+  apiKey: string,
+  area: string,
+): Promise<RectangleBounds | undefined> {
+  const url = new URL(GEOCODE_ENDPOINT);
+  url.searchParams.set('address', area);
+  url.searchParams.set('key', apiKey);
+
+  const response = await fetchFn(url.toString());
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Geocoding API error (${response.status}): ${errorText}`);
+  }
+
+  const data = (await response.json()) as GeocodeResponse;
+  if (data.status !== 'OK') {
+    const message = data.error_message ?? data.status;
+    throw new Error(`Geocoding API failed: ${message}`);
+  }
+
+  const topResult = data.results[0];
+  if (!topResult) {
+    return undefined;
+  }
+
+  const viewport = topResult.geometry?.viewport;
+  const ne = viewport?.northeast;
+  const sw = viewport?.southwest;
+  if (
+    ne?.lat != null &&
+    ne.lng != null &&
+    sw?.lat != null &&
+    sw.lng != null &&
+    Number.isFinite(ne.lat) &&
+    Number.isFinite(ne.lng) &&
+    Number.isFinite(sw.lat) &&
+    Number.isFinite(sw.lng)
+  ) {
+    return {
+      low: { latitude: sw.lat, longitude: sw.lng },
+      high: { latitude: ne.lat, longitude: ne.lng },
+    };
+  }
+
+  const point = topResult.geometry?.location;
+  if (
+    point?.lat != null &&
+    point.lng != null &&
+    Number.isFinite(point.lat) &&
+    Number.isFinite(point.lng)
+  ) {
+    return {
+      low: { latitude: point.lat, longitude: point.lng },
+      high: { latitude: point.lat, longitude: point.lng },
+    };
+  }
+
+  return undefined;
+}
 
 export async function callPlacesApi(
   fetchFn: FetchLike,
@@ -140,70 +443,6 @@ export async function callPlacesApi(
   return (await response.json()) as SearchTextResponse;
 }
 
-export async function resolveLocationRestriction(
-  callApi: CallPlacesApi,
-  locationName: string,
-  logger: Logger,
-): Promise<LocationRestriction | undefined> {
-  logger.log(`Resolving bounds for location: ${locationName}`);
-  try {
-    const response = await callApi(
-      {
-        textQuery: locationName,
-        pageSize: 1,
-      },
-      'places.displayName,places.location,places.viewport',
-    );
-
-    const place = response.places?.[0];
-    if (!place) {
-      logger.warn(`No places found for location "${locationName}".`);
-      return undefined;
-    }
-
-    const viewport = place.viewport as Viewport | undefined;
-    const low = viewport?.low;
-    const high = viewport?.high;
-    if (
-      low?.latitude != null &&
-      low.longitude != null &&
-      high?.latitude != null &&
-      high.longitude != null
-    ) {
-      const displayName = place.displayName?.text ?? locationName;
-      logger.log(
-        `Using viewport for ${displayName}: low=(${low.latitude.toFixed(4)}, ${low.longitude.toFixed(4)}), high=(${high.latitude.toFixed(4)}, ${high.longitude.toFixed(4)})`,
-      );
-      return {
-        rectangle: {
-          low: { latitude: low.latitude, longitude: low.longitude },
-          high: { latitude: high.latitude, longitude: high.longitude },
-        },
-      };
-    }
-
-    const point = place.location;
-    if (point?.latitude != null && point.longitude != null) {
-      const displayName = place.displayName?.text ?? locationName;
-      logger.log(
-        `Using point location for ${displayName}: (${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)})`,
-      );
-      return {
-        rectangle: {
-          low: { latitude: point.latitude, longitude: point.longitude },
-          high: { latitude: point.latitude, longitude: point.longitude },
-        },
-      };
-    }
-
-    logger.warn(`No viewport or location found for "${locationName}".`);
-    return undefined;
-  } catch (error) {
-    logger.error(`Failed to resolve location "${locationName}":`, error);
-    return undefined;
-  }
-}
-
 export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise<void> {
   const args = parseArgs(argv);
   const getArg = (key: string) => getStringArg(args[key]);
@@ -216,148 +455,245 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
     );
   }
 
-  let query = getArg('query');
-  const location = getArg('location') ?? getArg('city');
-  if (!query && location) {
-    query = `best places in ${location}`;
-  }
-
-  if (!query) {
-    throw new CrawlerConfigError(
-      'Missing query. Provide using --query "best places in Lisbon" or --location "Lisbon".',
-    );
-  }
-  const searchQuery = query;
-
-  const parsedMinRating = Number.parseFloat(getArg('minRating') ?? '0');
-  const minRating = Number.isFinite(parsedMinRating) ? parsedMinRating : 0;
-  const parsedMinReviews = Number.parseInt(getArg('minReviews') ?? '0', 10);
-  const minReviews = Number.isFinite(parsedMinReviews) ? parsedMinReviews : 0;
-  const type = getArg('type');
+  const minRatingArg = getArg('minRating');
+  const minReviewsArg = getArg('minReviews');
+  const tileArg = getArg('tile-m');
+  const squareArg = getArg('square-m');
+  const areaArg = getArg('area');
+  const centerArg = getArg('center');
+  const typesFileArg = getArg('types-file') ?? 'types.json';
   const language = getArg('language');
   const region = getArg('region');
-  const maxPagesArg = getArg('maxPages');
-  const parsedMaxPages = maxPagesArg ? Number.parseInt(maxPagesArg, 10) : undefined;
-  const maxPages = parsedMaxPages && Number.isFinite(parsedMaxPages) ? parsedMaxPages : undefined;
 
-  const { fetch: fetchFn, upsertPlace: upsert, console: providedLogger, sleep: providedSleep } = deps;
+  const minRatingValue = Number.parseFloat(minRatingArg ?? '0');
+  const minRating = Number.isFinite(minRatingValue) ? minRatingValue : 0;
+  const minReviewsValue = Number.parseInt(minReviewsArg ?? '0', 10);
+  const minReviews = Number.isFinite(minReviewsValue) ? minReviewsValue : 0;
+  const tileMetersValue = Number.parseFloat(tileArg ?? String(DEFAULT_TILE_METERS));
+  if (!Number.isFinite(tileMetersValue) || tileMetersValue <= 0) {
+    throw new CrawlerConfigError('Tile size (--tile-m) must be a positive number.');
+  }
+  const squareMetersValue = Number.parseFloat(squareArg ?? String(DEFAULT_SQUARE_METERS));
+  if (!Number.isFinite(squareMetersValue) || squareMetersValue <= 0) {
+    throw new CrawlerConfigError('Square size (--square-m) must be a positive number.');
+  }
+
+  if (!areaArg && !centerArg) {
+    throw new CrawlerConfigError('Provide either --area or --center (with --square-m).');
+  }
+
+  const { fetch: fetchFn, upsertPlace: upsert, console: providedLogger, sleep: providedSleep, readFile: providedReadFile } =
+    deps;
   const logger = providedLogger ?? console;
   const sleepFn = providedSleep ?? defaultSleep;
+  const readFileFn: ReadFileFn =
+    providedReadFile ?? ((filePath) => defaultReadFile(filePath, { encoding: 'utf8' }) as Promise<string>);
 
   logger.log('Starting Mapollo 11 crawl');
-  logger.log(`Query: ${searchQuery}`);
-  logger.log(`Min rating: ${minRating}`);
-  logger.log(`Min reviews: ${minReviews}`);
-  if (type) logger.log(`Type filter: ${type}`);
-  if (region) logger.log(`Region bias: ${region}`);
-  if (language) logger.log(`Language: ${language}`);
+  logger.log(`Min rating filter: ${minRating}`);
+  logger.log(`Min reviews filter: ${minReviews}`);
+  logger.log(`Tile size: ${tileMetersValue} meters`);
+
+  let bounds: RectangleBounds | undefined;
+  let boundsError: CrawlerConfigError | undefined;
+  if (areaArg) {
+    logger.log(`Resolving crawl envelope for area: ${areaArg}`);
+    const geocoded = await geocodeArea(fetchFn, apiKey, areaArg);
+    if (!geocoded) {
+      boundsError = new CrawlerConfigError(
+        `No geocoding results found for area "${areaArg}".`,
+      );
+    } else {
+      bounds = geocoded;
+      if (
+        Math.abs(bounds.high.latitude - bounds.low.latitude) < EPSILON ||
+        Math.abs(bounds.high.longitude - bounds.low.longitude) < EPSILON
+      ) {
+        const center = {
+          latitude: (bounds.low.latitude + bounds.high.latitude) / 2,
+          longitude: (bounds.low.longitude + bounds.high.longitude) / 2,
+        };
+        logger.log(
+          `Geocoder returned a point; expanding to ${squareMetersValue} m square around (${center.latitude.toFixed(4)}, ${center.longitude.toFixed(4)}).`,
+        );
+        bounds = buildSquareAroundCenter(center, squareMetersValue);
+      }
+    }
+  }
+
+  if (!bounds && centerArg) {
+    const center = parseLatLng(centerArg);
+    bounds = buildSquareAroundCenter(center, squareMetersValue);
+  }
+
+  if (!bounds) {
+    throw boundsError ?? new CrawlerConfigError('Unable to determine crawl bounds.');
+  }
+
+  const normalizedBounds: RectangleBounds = {
+    low: {
+      latitude: Math.min(bounds.low.latitude, bounds.high.latitude),
+      longitude: Math.min(bounds.low.longitude, bounds.high.longitude),
+    },
+    high: {
+      latitude: Math.max(bounds.low.latitude, bounds.high.latitude),
+      longitude: Math.max(bounds.low.longitude, bounds.high.longitude),
+    },
+  };
+
+  logger.log(
+    `Crawl bounds: SW(${normalizedBounds.low.latitude.toFixed(5)}, ${normalizedBounds.low.longitude.toFixed(5)}) → NE(${normalizedBounds.high.latitude.toFixed(5)}, ${normalizedBounds.high.longitude.toFixed(5)})`,
+  );
+
+  const tiles = createTiles(normalizedBounds, tileMetersValue);
+  logger.log(`Generated ${tiles.length} tiles across the crawl envelope.`);
+
+  const typesFilePath = path.resolve(typesFileArg);
+  logger.log(`Loading place types from ${typesFilePath}`);
+  const typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
+  logger.log(`Loaded ${typeConfigs.length} place types.`);
+
+  const responseFieldMask =
+    'places.id,places.displayName,places.rating,places.userRatingCount,places.googleMapsUri,places.location,places.types,nextPageToken';
+  const callApi: CallPlacesApi = (request, fieldMask) =>
+    callPlacesApi(fetchFn, apiKey, request, fieldMask);
 
   const serverMinRating = Math.max(0, Math.min(5, toHalfStep(minRating)));
   if (serverMinRating > 0) {
     logger.log(`Server-side min rating: ${serverMinRating.toFixed(1)}`);
   }
 
-  const responseFieldMask =
-    'places.id,places.displayName,places.rating,places.userRatingCount,nextPageToken';
-
-  const callApi: CallPlacesApi = (request, fieldMask) =>
-    callPlacesApi(fetchFn, apiKey, request, fieldMask);
-
-  const locationRestriction = location
-    ? await resolveLocationRestriction(callApi, location, logger)
-    : undefined;
-  if (location && !locationRestriction) {
-    logger.warn('Continuing without a location restriction.');
-  }
-
-  const baseRequest: SearchTextRequest = {
-    textQuery: searchQuery,
-    pageSize: 20,
-  };
-
-  if (serverMinRating > 0) {
-    baseRequest.minRating = serverMinRating;
-  }
-  if (language) {
-    baseRequest.languageCode = language;
-  }
-  if (region) {
-    baseRequest.regionCode = region;
-  }
-  if (type) {
-    baseRequest.includedType = type;
-  }
-  if (locationRestriction) {
-    baseRequest.locationRestriction = locationRestriction;
-  }
-
-  let page = 0;
-  let nextPageToken: string | undefined;
-  let totalProcessed = 0;
+  const seenPlaceIds = new Set<string>();
+  let totalResults = 0;
   let totalSaved = 0;
 
-  do {
-    if (nextPageToken) {
-      await sleepFn(1500);
-    }
+  for (const typeConfig of typeConfigs) {
+    logger.log(`\n=== Crawling type ${typeConfig.includedType} ===`);
+    const queue: Tile[] = tiles.map((tile) => ({
+      id: tile.id,
+      depth: tile.depth,
+      bounds: {
+        low: { ...tile.bounds.low },
+        high: { ...tile.bounds.high },
+      },
+    }));
 
-    const request: SearchTextRequest = { ...baseRequest };
-    if (nextPageToken) {
-      request.pageToken = nextPageToken;
-    }
+    while (queue.length > 0) {
+      const tile = queue.shift()!;
+      logger.log(
+        `\nTile ${tile.id} (depth ${tile.depth}) for ${typeConfig.includedType}: SW(${tile.bounds.low.latitude.toFixed(5)}, ${tile.bounds.low.longitude.toFixed(5)}) → NE(${tile.bounds.high.latitude.toFixed(5)}, ${tile.bounds.high.longitude.toFixed(5)})`,
+      );
 
-    try {
-      const response = await callApi(request, responseFieldMask);
+      let pageToken: string | undefined;
+      let pageCount = 0;
+      let lastPageSize = 0;
 
-      const places = response.places ?? [];
-      page += 1;
-      logger.log(`\nProcessing page ${page} (${places.length} results)`);
-
-      for (const place of places) {
-        totalProcessed += 1;
-        const placeId = place.id;
-        const placeName = place.displayName?.text;
-        if (!placeId || !placeName) {
-          logger.log('- Skipping place without id or name');
-          continue;
+      do {
+        if (pageToken) {
+          await sleepFn(DEFAULT_SLEEP_MS);
         }
 
-        const placeRating = place.rating ?? 0;
-        const totalReviews = place.userRatingCount ?? 0;
-        if (placeRating < minRating || totalReviews < minReviews) {
-          logger.log(`- Skipping ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
-          continue;
+        const request: SearchTextRequest = {
+          textQuery: typeConfig.textQuery,
+          includedType: typeConfig.includedType,
+          strictTypeFiltering: true,
+          pageSize: 20,
+          rankPreference: 'RELEVANCE',
+          locationRestriction: {
+            rectangle: {
+              low: { ...tile.bounds.low },
+              high: { ...tile.bounds.high },
+            },
+          },
+        };
+
+        if (serverMinRating > 0) {
+          request.minRating = serverMinRating;
+        }
+        if (language) {
+          request.languageCode = language;
+        }
+        if (region) {
+          request.regionCode = region;
+        }
+        if (pageToken) {
+          request.pageToken = pageToken;
         }
 
-        totalSaved += 1;
-        logger.log(`+ Saving ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
-        upsert({
-          place_id: placeId,
-          name: placeName,
-          user_ratings_total: totalReviews,
-          rating: placeRating,
-          url: `https://www.google.com/maps/place/?q=place_id:${placeId}`,
-        });
+        try {
+          const response = await callApi(request, responseFieldMask);
+          const places = response.places ?? [];
+          pageCount += 1;
+          lastPageSize = places.length;
+          logger.log(`Processing page ${pageCount} (${places.length} results)`);
+
+          totalResults += places.length;
+
+          for (const place of places) {
+            const placeId = place.id;
+            const placeName = place.displayName?.text ?? placeId ?? 'Unknown place';
+
+            if (!placeId) {
+              logger.log(`- Skipping result without place id (${placeName})`);
+              continue;
+            }
+
+            if (seenPlaceIds.has(placeId)) {
+              logger.log(`- Already processed ${placeName} (${placeId})`);
+              continue;
+            }
+
+            const rating = place.rating ?? 0;
+            const reviewCount = place.userRatingCount ?? 0;
+
+            if (rating < minRating || reviewCount < minReviews) {
+              logger.log(`- Skipping ${placeName} (rating ${rating}, reviews ${reviewCount})`);
+              seenPlaceIds.add(placeId);
+              continue;
+            }
+
+            seenPlaceIds.add(placeId);
+            totalSaved += 1;
+            const url = place.googleMapsUri ?? `https://www.google.com/maps/place/?q=place_id:${placeId}`;
+            logger.log(`+ Saving ${placeName} (rating ${rating}, reviews ${reviewCount})`);
+            upsert({
+              place_id: placeId,
+              name: placeName,
+              user_ratings_total: reviewCount,
+              rating,
+              url,
+            });
+          }
+
+          pageToken = response.nextPageToken ?? undefined;
+
+          if (!pageToken) {
+            logger.log('No more pages for this tile/type.');
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          logger.error('Error fetching places:', message);
+          break;
+        }
+      } while (pageToken && pageCount < MAX_PAGES_PER_TILE);
+
+      if (pageToken && pageCount >= MAX_PAGES_PER_TILE) {
+        logger.log('Reached pagination cap (3 pages) for this tile/type.');
       }
 
-      nextPageToken = response.nextPageToken ?? undefined;
-
-      if (maxPages && page >= maxPages) {
-        logger.log('Reached max pages limit. Stopping crawl.');
-        break;
+      if (pageCount === MAX_PAGES_PER_TILE && lastPageSize === 20) {
+        const subtiles = subdivideTile(tile);
+        if (subtiles.length > 0) {
+          logger.log(`Tile ${tile.id} appears dense; subdividing into ${subtiles.length} tiles.`);
+          for (const subtile of subtiles) {
+            queue.unshift(subtile);
+          }
+        }
       }
-
-      if (!nextPageToken) {
-        logger.log('No more results. Crawl finished.');
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.error('Error fetching places:', message);
-      break;
     }
-  } while (nextPageToken);
+  }
 
-  logger.log(`\nProcessed ${totalProcessed} places.`);
+  logger.log(`\nProcessed ${totalResults} results.`);
   logger.log(`Saved ${totalSaved} places that met your criteria.`);
 }
 
