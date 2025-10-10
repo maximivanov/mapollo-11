@@ -59,13 +59,18 @@ test('upsertPlace inserts new records and updates existing ones', () => {
 test('updateStatus and updateComment persist reviewer feedback', () => {
   upsertPlace({ place_id: 'place-2', name: 'Bravo', place_type: 'cafe' });
 
-  updateStatus('place-2', 'visited');
-  updateComment('place-2', 'Excellent espresso.');
+  assert.strictEqual(updateStatus('place-2', 'visited'), true);
+  assert.strictEqual(updateComment('place-2', 'Excellent espresso.'), true);
 
   const [record] = listPlaces({ sortBy: 'name', sortOrder: 'asc' });
   assert.ok(record);
   assert.strictEqual(record.triage_status, 'visited');
   assert.strictEqual(record.triage_comment, 'Excellent espresso.');
+});
+
+test('updateStatus and updateComment report when a place is missing', () => {
+  assert.strictEqual(updateStatus('missing-place', 'visited'), false);
+  assert.strictEqual(updateComment('missing-place', 'note'), false);
 });
 
 test('listPlaces falls back to default sort for invalid options', () => {
