@@ -40,8 +40,8 @@ const initialiseSchema = (db: Database.Database): void => {
       rating REAL,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now')),
-      my_status TEXT DEFAULT 'to_review',
-      my_comment TEXT,
+      triage_status TEXT DEFAULT 'to_review',
+      triage_comment TEXT,
       url TEXT
     );
   `);

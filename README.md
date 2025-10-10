@@ -48,8 +48,8 @@ Table columns:
 | `rating` | Average rating |
 | `created_at` | Timestamp when the place was first saved |
 | `updated_at` | Timestamp for the most recent update |
-| `my_status` | Your triage status (`to_review`, `ignore`, `to_visit`, `visited`) |
-| `my_comment` | Personal notes |
+| `triage_status` | Your triage status (`to_review`, `ignore`, `to_visit`, `visited`) |
+| `triage_comment` | Personal notes |
 | `url` | Direct Google Maps link |
 
 ## Crawling places

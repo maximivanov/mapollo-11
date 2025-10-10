@@ -13,8 +13,8 @@ export interface PlaceRecord {
   rating: number | null;
   created_at: string;
   updated_at: string;
-  my_status: string | null;
-  my_comment: string | null;
+  triage_status: string | null;
+  triage_comment: string | null;
   url: string | null;
 }
 
@@ -41,12 +41,12 @@ interface ListPlacesParams {
 
 interface UpdateStatusParams {
   place_id: string;
-  my_status: string;
+  triage_status: string;
 }
 
 interface UpdateCommentParams {
   place_id: string;
-  my_comment: string | null;
+  triage_comment: string | null;
 }
 
 const upsertPlaceStmt: Statement<UpsertParams> = db.prepare(`
@@ -74,7 +74,7 @@ const upsertPlaceStmt: Statement<UpsertParams> = db.prepare(`
 `);
 
 const listPlacesStmt: Statement<ListPlacesParams, PlaceRecord> = db.prepare(`
-  SELECT place_id, name, user_ratings_total, rating, created_at, updated_at, my_status, my_comment, url
+  SELECT place_id, name, user_ratings_total, rating, created_at, updated_at, triage_status, triage_comment, url
   FROM places
   ORDER BY CASE WHEN @sort_by = 'name' AND @sort_order = 'asc' THEN name END ASC,
            CASE WHEN @sort_by = 'name' AND @sort_order = 'desc' THEN name END DESC,
@@ -90,11 +90,11 @@ const listPlacesStmt: Statement<ListPlacesParams, PlaceRecord> = db.prepare(`
 `);
 
 const updateStatusStmt: Statement<UpdateStatusParams> = db.prepare(`
-  UPDATE places SET my_status = @my_status, updated_at = datetime('now') WHERE place_id = @place_id
+  UPDATE places SET triage_status = @triage_status, updated_at = datetime('now') WHERE place_id = @place_id
 `);
 
 const updateCommentStmt: Statement<UpdateCommentParams> = db.prepare(`
-  UPDATE places SET my_comment = @my_comment, updated_at = datetime('now') WHERE place_id = @place_id
+  UPDATE places SET triage_comment = @triage_comment, updated_at = datetime('now') WHERE place_id = @place_id
 `);
 
 export interface ListPlacesOptions {
@@ -127,9 +127,9 @@ export function listPlaces({ sortBy = 'created_at', sortOrder = 'desc' }: ListPl
 }
 
 export function updateStatus(placeId: string, status: string): void {
-  updateStatusStmt.run({ place_id: placeId, my_status: status });
+  updateStatusStmt.run({ place_id: placeId, triage_status: status });
 }
 
 export function updateComment(placeId: string, comment: string | null): void {
-  updateCommentStmt.run({ place_id: placeId, my_comment: comment });
+  updateCommentStmt.run({ place_id: placeId, triage_comment: comment });
 }
