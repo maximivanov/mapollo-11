@@ -146,8 +146,10 @@ const MAX_PAGES_PER_TILE = 3;
 const EPSILON = 1e-12;
 const DEFAULT_TILE_METERS = 200;
 const DEFAULT_SQUARE_METERS = 20_000;
+const DEFAULT_MIN_RATING = 4.7;
+const DEFAULT_MIN_REVIEWS = 500;
 const DEFAULT_SLEEP_MS = 300;
-const TYPES_FILE_PATH = path.resolve('types.json');
+const DEFAULT_TYPES_FILE_PATH = path.resolve('types.json');
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -427,10 +429,11 @@ export async function callPlacesApi(
   request: SearchTextRequest,
   fieldMask: string,
 ): Promise<SearchTextResponse> {
-  const response = await fetchFn(`${SEARCH_TEXT_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
+  const response = await fetchFn(SEARCH_TEXT_ENDPOINT, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'X-Goog-Api-Key': apiKey,
       'X-Goog-FieldMask': fieldMask,
     },
     body: JSON.stringify(request),
@@ -461,11 +464,18 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const squareArg = getArg('square-m');
   const areaArg = getArg('area');
   const centerArg = getArg('center');
+  const typesFileArg = getArg('types-file');
 
-  const minRatingValue = Number.parseFloat(minRatingArg ?? '0');
-  const minRating = Number.isFinite(minRatingValue) ? minRatingValue : 0;
-  const minReviewsValue = Number.parseInt(minReviewsArg ?? '0', 10);
-  const minReviews = Number.isFinite(minReviewsValue) ? minReviewsValue : 0;
+  const minRatingValue = Number.parseFloat(minRatingArg ?? String(DEFAULT_MIN_RATING));
+  if (!Number.isFinite(minRatingValue) || minRatingValue < 0 || minRatingValue > 5) {
+    throw new CrawlerConfigError('Min rating (--minRating) must be between 0 and 5.');
+  }
+  const minRating = minRatingValue;
+  const minReviewsValue = Number.parseInt(minReviewsArg ?? String(DEFAULT_MIN_REVIEWS), 10);
+  if (!Number.isFinite(minReviewsValue) || minReviewsValue < 0) {
+    throw new CrawlerConfigError('Min reviews (--minReviews) must be a non-negative integer.');
+  }
+  const minReviews = minReviewsValue;
   const tileMetersValue = Number.parseFloat(tileArg ?? String(DEFAULT_TILE_METERS));
   if (!Number.isFinite(tileMetersValue) || tileMetersValue <= 0) {
     throw new CrawlerConfigError('Tile size (--tile-m) must be a positive number.');
@@ -545,8 +555,9 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const tiles = createTiles(normalizedBounds, tileMetersValue);
   logger.log(`Generated ${tiles.length} tiles across the crawl envelope.`);
 
-  logger.log(`Loading place types from ${TYPES_FILE_PATH}`);
-  const typeConfigs = await loadTypeConfigs(readFileFn, TYPES_FILE_PATH);
+  const typesFilePath = path.resolve(typesFileArg ?? DEFAULT_TYPES_FILE_PATH);
+  logger.log(`Loading place types from ${typesFilePath}`);
+  const typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
   logger.log(`Loaded ${typeConfigs.length} place types.`);
 
   const responseFieldMask =
@@ -562,6 +573,8 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const seenPlaceIds = new Set<string>();
   let totalResults = 0;
   let totalSaved = 0;
+
+  let hasMadeApiCall = false;
 
   for (const typeConfig of typeConfigs) {
     logger.log(`\n=== Crawling type ${typeConfig.includedType} ===`);
@@ -585,7 +598,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
       let lastPageSize = 0;
 
       do {
-        if (pageToken) {
+        if (hasMadeApiCall) {
           await sleepFn(DEFAULT_SLEEP_MS);
         }
 
@@ -612,6 +625,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
 
         try {
           const response = await callApi(request, responseFieldMask);
+          hasMadeApiCall = true;
           const places = response.places ?? [];
           pageCount += 1;
           lastPageSize = places.length;

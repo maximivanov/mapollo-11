@@ -284,9 +284,12 @@ test('callPlacesApi posts the search payload and returns the parsed response', a
 
   const response = await callPlacesApi(fetchStub, 'secret', { textQuery: 'coffee' }, 'mask');
   assert.deepStrictEqual(response, payload);
-  assert.match(fetchCalls[0]!.url, /places:searchText\?key=secret/);
+  assert.strictEqual(fetchCalls[0]!.url, 'https://places.googleapis.com/v1/places:searchText');
   assert.strictEqual(fetchCalls[0]!.init?.method, 'POST');
   assert.deepStrictEqual(JSON.parse(fetchCalls[0]!.init?.body as string), { textQuery: 'coffee' });
+  const headers = fetchCalls[0]!.init?.headers as Record<string, string>;
+  assert.strictEqual(headers['X-Goog-Api-Key'], 'secret');
+  assert.strictEqual(headers['X-Goog-FieldMask'], 'mask');
 });
 
 test('callPlacesApi throws for unsuccessful responses', async () => {
@@ -476,6 +479,40 @@ test('runCrawler rejects when API key or bounds are missing', async () => {
     }),
     /Square size/,
   );
+
+  await assert.rejects(
+    runCrawler({
+      argv: ['--center', '0,0', '--minRating', 'not-a-number'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    /Min rating \(--minRating\) must be between 0 and 5/,
+  );
+
+  await assert.rejects(
+    runCrawler({
+      argv: ['--center', '0,0', '--minReviews', '-5'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    /Min reviews \(--minReviews\) must be a non-negative integer/,
+  );
 });
 
 test('runCrawler expands point geocodes into a square envelope', async () => {
@@ -606,7 +643,7 @@ test('runCrawler reports missing geocode results when no fallback is provided', 
 
   await assert.rejects(
     runCrawler({
-      argv: ['--area', 'Unknownville', '--minRating', 'oops', '--minReviews', 'oops'],
+      argv: ['--area', 'Unknownville'],
       env: { GOOGLE_MAPS_API_KEY: 'demo' },
       deps: {
         fetch: fetchStub,
@@ -663,7 +700,7 @@ test('runCrawler handles sparse API responses and continues after recoverable er
   };
 
   await runCrawler({
-    argv: ['--center', '0,0'],
+    argv: ['--center', '0,0', '--minRating', '0', '--minReviews', '0'],
     env: { GOOGLE_MAPS_API_KEY: 'demo' },
     deps: {
       fetch: fetchStub,
