@@ -38,6 +38,7 @@ const initialiseSchema = (db: Database.Database): void => {
       name TEXT NOT NULL,
       user_ratings_total INTEGER,
       rating REAL,
+      place_type TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now')),
       triage_status TEXT DEFAULT 'to_review',
