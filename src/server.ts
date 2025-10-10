@@ -31,21 +31,21 @@ app.get(
 );
 
 interface UpdateStatusBody {
-  my_status?: string;
+  triage_status?: string;
 }
 
 app.patch<{ placeId: string }, unknown, UpdateStatusBody>(
   '/api/places/:placeId/status',
   (req, res): Response => {
     const { placeId } = req.params;
-    const myStatus = req.body?.my_status;
+    const triageStatus = req.body?.triage_status;
 
-    if (typeof myStatus !== 'string' || myStatus.trim() === '') {
-      return res.status(400).json({ error: 'my_status is required' });
+    if (typeof triageStatus !== 'string' || triageStatus.trim() === '') {
+      return res.status(400).json({ error: 'triage_status is required' });
     }
 
     try {
-      updateStatus(placeId, myStatus);
+      updateStatus(placeId, triageStatus);
       return res.json({ success: true });
     } catch (error) {
       console.error('Failed to update status', error);
@@ -55,17 +55,17 @@ app.patch<{ placeId: string }, unknown, UpdateStatusBody>(
 );
 
 interface UpdateCommentBody {
-  my_comment?: string | null;
+  triage_comment?: string | null;
 }
 
 app.patch<{ placeId: string }, unknown, UpdateCommentBody>(
   '/api/places/:placeId/comment',
   (req, res): Response => {
     const { placeId } = req.params;
-    const myComment = req.body?.my_comment;
+    const triageComment = req.body?.triage_comment;
 
     try {
-      updateComment(placeId, myComment ?? null);
+      updateComment(placeId, triageComment ?? null);
       return res.json({ success: true });
     } catch (error) {
       console.error('Failed to update comment', error);

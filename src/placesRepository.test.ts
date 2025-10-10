@@ -60,8 +60,8 @@ test('updateStatus and updateComment persist reviewer feedback', () => {
 
   const [record] = listPlaces({ sortBy: 'name', sortOrder: 'asc' });
   assert.ok(record);
-  assert.strictEqual(record.my_status, 'visited');
-  assert.strictEqual(record.my_comment, 'Excellent espresso.');
+  assert.strictEqual(record.triage_status, 'visited');
+  assert.strictEqual(record.triage_comment, 'Excellent espresso.');
 });
 
 test('listPlaces falls back to default sort for invalid options', () => {

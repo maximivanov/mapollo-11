@@ -64,6 +64,10 @@ test('parseLatLng parses coordinates and rejects malformed input', () => {
   assert.throws(() => parseLatLng('invalid'), /Invalid lat,lng pair/);
 });
 
+test('parseLatLng rejects when latitude is missing', () => {
+  assert.throws(() => parseLatLng(', -9.14'), /Invalid lat,lng pair/);
+});
+
 test('buildSquareAroundCenter produces symmetric bounds', () => {
   const center = { latitude: 38.72, longitude: -9.14 };
   const square = buildSquareAroundCenter(center, 20_000);
@@ -158,6 +162,12 @@ test('loadTypeConfigs parses string and object entries', async () => {
   ]);
 });
 
+test('loadTypeConfigs derives text queries when optional fields are empty', async () => {
+  const readFile = async () => '[{"includedType": "coffee_shop", "textQuery": " ", "query": ""}]';
+  const types = await loadTypeConfigs(readFile, '/path/types.json');
+  assert.deepStrictEqual(types, [{ includedType: 'coffee_shop', textQuery: 'coffee shop' }]);
+});
+
 test('loadTypeConfigs rejects invalid payloads', async () => {
   await assert.rejects(
     loadTypeConfigs(async () => '{', '/path/types.json'),
@@ -241,6 +251,16 @@ test('geocodeArea throws when the API indicates a failure', async () => {
   await assert.rejects(
     geocodeArea(fetchStub, 'key', 'Nowhere'),
     /Geocoding API failed: not found/,
+  );
+});
+
+test('geocodeArea falls back to status when error message is missing', async () => {
+  const fetchStub: FetchLike = async () =>
+    makeJsonResponse({ status: 'INVALID_REQUEST', results: [] });
+
+  await assert.rejects(
+    geocodeArea(fetchStub, 'key', 'Broken'),
+    /Geocoding API failed: INVALID_REQUEST/,
   );
 });
 
@@ -614,6 +634,107 @@ test('runCrawler reports missing geocode results when no fallback is provided', 
       return true;
     },
   );
+});
+
+test('runCrawler handles sparse API responses and continues after recoverable errors', async () => {
+  const logs: string[] = [];
+  const errors: string[] = [];
+  const saved: PlaceUpsertInput[] = [];
+  let searchCall = 0;
+
+  const fetchStub: FetchLike = async (input, init) => {
+    const url = String(input);
+    if (url.includes('geocode')) {
+      throw new Error('geocode should not be called');
+    }
+
+    if (searchCall === 0) {
+      searchCall += 1;
+      return makeJsonResponse({});
+    }
+
+    if (searchCall === 1) {
+      searchCall += 1;
+      const body = JSON.parse(init?.body as string) as SearchTextRequest;
+      assert.strictEqual(body.pageToken, undefined);
+      return makeJsonResponse({
+        places: [
+          { id: 'place-lonely' },
+          { displayName: { text: 'Mystery Spot' } },
+          {},
+        ],
+      });
+    }
+
+    throw new Error('api offline');
+  };
+
+  const logger: Logger = {
+    log: (...args) => logs.push(args.join(' ')),
+    warn: () => {},
+    error: (...args) => errors.push(args.join(' ')),
+  };
+
+  await runCrawler({
+    argv: ['--apiKey', 'demo', '--center', '0,0'],
+    env: {},
+    deps: {
+      fetch: fetchStub,
+      upsertPlace: (place) => saved.push(place),
+      console: logger,
+      readFile: async () => '["museum"]',
+      sleep: async () => {},
+    },
+  });
+
+  assert.strictEqual(saved.length, 1);
+  assert.deepStrictEqual(saved[0], {
+    place_id: 'place-lonely',
+    name: 'place-lonely',
+    user_ratings_total: 0,
+    rating: 0,
+    url: 'https://www.google.com/maps/place/?q=place_id:place-lonely',
+  });
+  assert.ok(logs.some((entry) => entry.includes('Skipping result without place id (Unknown place)')));
+  assert.ok(errors.some((entry) => entry.includes('api offline')));
+});
+
+test('runCrawler uses default helpers when optional dependencies are omitted', async () => {
+  const saved: PlaceUpsertInput[] = [];
+  let searchRequests = 0;
+
+  const fetchStub: FetchLike = async (_input, init) => {
+    if (typeof init?.body === 'string') {
+      searchRequests += 1;
+      const body = JSON.parse(init.body) as SearchTextRequest;
+      assert.strictEqual(body.strictTypeFiltering, true);
+    }
+
+    return makeJsonResponse({ places: [] });
+  };
+
+  await runCrawler({
+    argv: [
+      '--apiKey',
+      'demo',
+      '--center',
+      '0,0',
+      '--tile-m',
+      '100',
+      '--square-m',
+      '200',
+      '--types-file',
+      './test-types.json',
+    ],
+    env: {},
+    deps: {
+      fetch: fetchStub,
+      upsertPlace: (place) => saved.push(place),
+    },
+  });
+
+  assert.strictEqual(saved.length, 0);
+  assert.ok(searchRequests > 0);
 });
 
 const originalArgv = process.argv.slice();

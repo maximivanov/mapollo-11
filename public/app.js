@@ -31,13 +31,13 @@ function formatDate(value) {
 
 function createStatusSelect(place) {
   const select = statusTemplate.content.firstElementChild.cloneNode(true);
-  select.value = place.my_status ?? 'to_review';
+  select.value = place.triage_status ?? 'to_review';
   select.addEventListener('change', async (event) => {
     const newStatus = event.target.value;
     const res = await fetch(`/api/places/${place.place_id}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ my_status: newStatus }),
+      body: JSON.stringify({ triage_status: newStatus }),
     });
     if (!res.ok) {
       alert('Failed to update status');
@@ -53,8 +53,8 @@ function createCommentCell(place) {
 
   const text = document.createElement('div');
   text.className = 'comment-text';
-  if (place.my_comment) {
-    text.textContent = place.my_comment;
+  if (place.triage_comment) {
+    text.textContent = place.triage_comment;
   } else {
     text.textContent = 'No comment yet';
     text.classList.add('comment-empty');
@@ -62,10 +62,10 @@ function createCommentCell(place) {
 
   const button = document.createElement('button');
   button.className = 'comment-button';
-  button.textContent = place.my_comment ? 'Edit' : 'Add';
+  button.textContent = place.triage_comment ? 'Edit' : 'Add';
   button.addEventListener('click', () => {
     activeCommentPlaceId = place.place_id;
-    commentText.value = place.my_comment ?? '';
+    commentText.value = place.triage_comment ?? '';
     commentDialog.showModal();
   });
 
@@ -131,7 +131,7 @@ commentForm.addEventListener('submit', async (event) => {
   const res = await fetch(`/api/places/${activeCommentPlaceId}/comment`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ my_comment: commentText.value.trim() || null }),
+    body: JSON.stringify({ triage_comment: commentText.value.trim() || null }),
   });
   if (!res.ok) {
     alert('Failed to save comment');

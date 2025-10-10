@@ -154,9 +154,9 @@ const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
 const toDegrees = (radians: number): number => (radians * 180) / Math.PI;
 
 export function parseLatLng(value: string): LatLng {
-  const [latStr, lonStr] = value.split(',').map((part) => part.trim());
-  const latitude = Number.parseFloat(latStr ?? '');
-  const longitude = Number.parseFloat(lonStr ?? '');
+  const [rawLat, rawLon] = value.split(',');
+  const latitude = Number.parseFloat((rawLat || '').trim());
+  const longitude = Number.parseFloat((rawLon || '').trim());
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
     throw new CrawlerConfigError(`Invalid lat,lng pair: "${value}".`);
   }
@@ -495,7 +495,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   logger.log(`Tile size: ${tileMetersValue} meters`);
 
   let bounds: RectangleBounds | undefined;
-  let boundsError: CrawlerConfigError | undefined;
+  let boundsError: CrawlerConfigError = new CrawlerConfigError('Unable to determine crawl bounds.');
   if (areaArg) {
     logger.log(`Resolving crawl envelope for area: ${areaArg}`);
     const geocoded = await geocodeArea(fetchFn, apiKey, areaArg);
@@ -527,7 +527,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   }
 
   if (!bounds) {
-    throw boundsError ?? new CrawlerConfigError('Unable to determine crawl bounds.');
+    throw boundsError;
   }
 
   const normalizedBounds: RectangleBounds = {
