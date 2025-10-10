@@ -422,6 +422,120 @@ test('runCrawler loads tiles, respects filters, and de-duplicates results', asyn
   assert.ok(logs.some((entry) => entry.includes('Loaded 2 place types.')));
 });
 
+test('runCrawler filters place types via --types and warns about unknown entries', async () => {
+  const logs: string[] = [];
+  const warnings: string[] = [];
+  const saved: PlaceUpsertInput[] = [];
+  const requests: SearchTextRequest[] = [];
+
+  const fetchStub: FetchLike = async (input, init) => {
+    const url = String(input);
+    if (url.includes('geocode')) {
+      return makeJsonResponse({
+        status: 'OK',
+        results: [
+          {
+            geometry: {
+              viewport: {
+                northeast: { lat: 0.0005, lng: 0.0005 },
+                southwest: { lat: 0, lng: 0 },
+              },
+            },
+          },
+        ],
+      });
+    }
+
+    const body = JSON.parse(init?.body as string) as SearchTextRequest;
+    requests.push(body);
+
+    if (body.includedType === 'park') {
+      throw new Error('should not request filtered type');
+    }
+
+    return makeJsonResponse({
+      places: [
+        {
+          id: 'place-1',
+          displayName: { text: 'Grand Museum' },
+          rating: 4.8,
+          userRatingCount: 900,
+        },
+      ],
+    });
+  };
+
+  const logger: Logger = {
+    log: (...args) => logs.push(args.join(' ')),
+    warn: (...args) => warnings.push(args.join(' ')),
+    error: () => {},
+  };
+
+  await runCrawler({
+    argv: ['--area', 'Lisbon', '--types', 'museum,unknown'],
+    env: { GOOGLE_MAPS_API_KEY: 'demo' },
+    deps: {
+      fetch: fetchStub,
+      upsertPlace: (place) => saved.push(place),
+      console: logger,
+      sleep: async () => {},
+      readFile: async () => '["museum", "park"]',
+    },
+  });
+
+  assert.strictEqual(saved.length, 1);
+  assert.strictEqual(requests.length, 1);
+  assert.strictEqual(requests[0]?.includedType, 'museum');
+  assert.ok(logs.some((entry) => entry.includes('Filtered place types via --types')));
+  assert.ok(warnings.some((entry) => entry.includes('Ignoring unknown type(s)')));
+});
+
+test('runCrawler rejects when --types does not match any configured place types', async () => {
+  await assert.rejects(
+    runCrawler({
+      argv: ['--center', '0,0', '--types', 'unknown'],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof CrawlerConfigError);
+      assert.ok(/None of the requested types/.test((error as Error).message));
+      return true;
+    },
+  );
+});
+
+test('runCrawler rejects when --types does not include any non-empty values', async () => {
+  await assert.rejects(
+    runCrawler({
+      argv: ['--center', '0,0', '--types', ' , , '],
+      env: { GOOGLE_MAPS_API_KEY: 'demo' },
+      deps: {
+        fetch: async () => {
+          throw new Error('should not fetch');
+        },
+        upsertPlace: () => {
+          throw new Error('should not save');
+        },
+        readFile: async () => '["museum"]',
+      },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof CrawlerConfigError);
+      assert.ok(/Provide at least one place type via --types/.test((error as Error).message));
+      return true;
+    },
+  );
+});
+
 test('runCrawler rejects when API key or bounds are missing', async () => {
   await assert.rejects(
     runCrawler({

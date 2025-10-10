@@ -465,6 +465,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const areaArg = getArg('area');
   const centerArg = getArg('center');
   const typesFileArg = getArg('types-file');
+  const typesFilterArg = getArg('types');
 
   const minRatingValue = Number.parseFloat(minRatingArg ?? String(DEFAULT_MIN_RATING));
   if (!Number.isFinite(minRatingValue) || minRatingValue < 0 || minRatingValue > 5) {
@@ -557,8 +558,43 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
 
   const typesFilePath = path.resolve(typesFileArg ?? DEFAULT_TYPES_FILE_PATH);
   logger.log(`Loading place types from ${typesFilePath}`);
-  const typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
+  let typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
   logger.log(`Loaded ${typeConfigs.length} place types.`);
+
+  if (typesFilterArg) {
+    const requestedTypes = typesFilterArg
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0);
+
+    if (requestedTypes.length === 0) {
+      throw new CrawlerConfigError('Provide at least one place type via --types.');
+    }
+
+    const normalizedRequested = requestedTypes.map((value) => value.toLowerCase());
+    const matches = typeConfigs.filter((config) =>
+      normalizedRequested.includes(config.includedType.toLowerCase()),
+    );
+
+    if (matches.length === 0) {
+      throw new CrawlerConfigError(
+        `None of the requested types (${requestedTypes.join(', ')}) exist in ${typesFilePath}.`,
+      );
+    }
+
+    const discoveredSet = new Set(
+      matches.map((config) => config.includedType.toLowerCase()),
+    );
+    const missing = requestedTypes.filter(
+      (value) => !discoveredSet.has(value.toLowerCase()),
+    );
+    if (missing.length > 0) {
+      logger.warn(`Ignoring unknown type(s) from --types: ${missing.join(', ')}.`);
+    }
+
+    typeConfigs = matches;
+    logger.log(`Filtered place types via --types; crawling ${typeConfigs.length} type(s).`);
+  }
 
   const responseFieldMask =
     'places.id,places.displayName,places.rating,places.userRatingCount,places.googleMapsUri,places.location,places.types,nextPageToken';
