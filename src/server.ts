@@ -1,4 +1,7 @@
 import express, { type Request, type Response } from 'express';
+import { existsSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import type { ParsedQs } from 'qs';
 import { listPlaces, updateStatus, updateComment } from './placesRepository.js';
 
@@ -6,8 +9,16 @@ const rawPort = Number.parseInt(process.env.PORT ?? '', 10);
 const PORT = Number.isNaN(rawPort) ? 3000 : rawPort;
 
 const app = express();
+const moduleDir = dirname(fileURLToPath(import.meta.url));
+const candidatePublicDirs = [
+  join(moduleDir, '../public'),
+  join(moduleDir, '../../public'),
+  join(process.cwd(), 'public'),
+];
+const publicDir = candidatePublicDirs.find((dir) => existsSync(dir)) ?? candidatePublicDirs[2];
 
 app.use(express.json());
+app.use(express.static(publicDir));
 
 interface PlacesQuery extends ParsedQs {
   sortBy?: string;
@@ -79,6 +90,13 @@ app.patch<{ placeId: string }, unknown, UpdateCommentBody>(
     }
   }
 );
+
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api/')) {
+    return next();
+  }
+  res.sendFile(join(publicDir, 'index.html'));
+});
 
 app.listen(PORT, () => {
   console.log(`Mapollo 11 web server running on http://localhost:${PORT}`);
