@@ -4,7 +4,7 @@ import path from 'node:path';
 import { upsertPlace } from './placesRepository.js';
 import type { PlaceUpsertInput } from './placesRepository.js';
 
-export type RawArgValue = string | boolean;
+export type RawArgValue = string | boolean | string[];
 export type RawArgs = Record<string, RawArgValue>;
 
 export interface LatLng {
@@ -87,18 +87,60 @@ export function parseArgs(argv: readonly string[]): RawArgs {
 
     const key = arg.slice(2);
     const next = argv[i + 1];
+    let value: RawArgValue;
     if (!next || next.startsWith('--')) {
-      args[key] = true;
+      value = true;
     } else {
-      args[key] = next;
+      value = next;
       i += 1;
+    }
+
+    const existing = args[key];
+    if (existing === undefined) {
+      args[key] = value;
+      continue;
+    }
+
+    const normalized = typeof value === 'string' ? value : String(value);
+
+    if (Array.isArray(existing)) {
+      existing.push(normalized);
+      args[key] = existing;
+      continue;
+    }
+
+    if (typeof existing === 'string') {
+      args[key] = [existing, normalized];
+      continue;
+    }
+
+    if (typeof existing === 'boolean') {
+      args[key] = [normalized];
     }
   }
   return args;
 }
 
 export const getStringArg = (value: RawArgValue | undefined): string | undefined =>
-  typeof value === 'string' ? value : undefined;
+  typeof value === 'string' ? value : Array.isArray(value) ? value[value.length - 1] : undefined;
+
+export const getStringArrayArg = (
+  value: RawArgValue | undefined,
+): string[] | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === 'string');
+  }
+
+  if (typeof value === 'string') {
+    return [value];
+  }
+
+  return [];
+};
 
 export const toHalfStep = (value: number): number => Math.floor(value * 2) / 2;
 
@@ -466,6 +508,23 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const centerArg = getArg('center');
   const typesFileArg = getArg('types-file');
   const typesFilterArg = getArg('types');
+  const queryValues = getStringArrayArg(args.query);
+
+  const normalizedQueries = queryValues
+    ?.flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+
+  const hasQueryFlag = Object.prototype.hasOwnProperty.call(args, 'query');
+  const hasTypesFlag = Object.prototype.hasOwnProperty.call(args, 'types');
+
+  if (hasQueryFlag && (!normalizedQueries || normalizedQueries.length === 0)) {
+    throw new CrawlerConfigError('Provide at least one query via --query.');
+  }
+
+  if (!normalizedQueries?.length && !hasTypesFlag) {
+    throw new CrawlerConfigError('Provide either --query or --types.');
+  }
 
   const minRatingValue = Number.parseFloat(minRatingArg ?? String(DEFAULT_MIN_RATING));
   if (!Number.isFinite(minRatingValue) || minRatingValue < 0 || minRatingValue > 5) {
@@ -556,44 +615,47 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
   const tiles = createTiles(normalizedBounds, tileMetersValue);
   logger.log(`Generated ${tiles.length} tiles across the crawl envelope.`);
 
-  const typesFilePath = path.resolve(typesFileArg ?? DEFAULT_TYPES_FILE_PATH);
-  logger.log(`Loading place types from ${typesFilePath}`);
-  let typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
-  logger.log(`Loaded ${typeConfigs.length} place types.`);
+  let typeConfigs: TypeConfig[] = [];
+  if (!normalizedQueries?.length) {
+    const typesFilePath = path.resolve(typesFileArg ?? DEFAULT_TYPES_FILE_PATH);
+    logger.log(`Loading place types from ${typesFilePath}`);
+    typeConfigs = await loadTypeConfigs(readFileFn, typesFilePath);
+    logger.log(`Loaded ${typeConfigs.length} place types.`);
 
-  if (typesFilterArg) {
-    const requestedTypes = typesFilterArg
-      .split(',')
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0);
+    if (typesFilterArg) {
+      const requestedTypes = typesFilterArg
+        .split(',')
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0);
 
-    if (requestedTypes.length === 0) {
-      throw new CrawlerConfigError('Provide at least one place type via --types.');
-    }
+      if (requestedTypes.length === 0) {
+        throw new CrawlerConfigError('Provide at least one place type via --types.');
+      }
 
-    const normalizedRequested = requestedTypes.map((value) => value.toLowerCase());
-    const matches = typeConfigs.filter((config) =>
-      normalizedRequested.includes(config.includedType.toLowerCase()),
-    );
-
-    if (matches.length === 0) {
-      throw new CrawlerConfigError(
-        `None of the requested types (${requestedTypes.join(', ')}) exist in ${typesFilePath}.`,
+      const normalizedRequested = requestedTypes.map((value) => value.toLowerCase());
+      const matches = typeConfigs.filter((config) =>
+        normalizedRequested.includes(config.includedType.toLowerCase()),
       );
-    }
 
-    const discoveredSet = new Set(
-      matches.map((config) => config.includedType.toLowerCase()),
-    );
-    const missing = requestedTypes.filter(
-      (value) => !discoveredSet.has(value.toLowerCase()),
-    );
-    if (missing.length > 0) {
-      logger.warn(`Ignoring unknown type(s) from --types: ${missing.join(', ')}.`);
-    }
+      if (matches.length === 0) {
+        throw new CrawlerConfigError(
+          `None of the requested types (${requestedTypes.join(', ')}) exist in ${typesFilePath}.`,
+        );
+      }
 
-    typeConfigs = matches;
-    logger.log(`Filtered place types via --types; crawling ${typeConfigs.length} type(s).`);
+      const discoveredSet = new Set(
+        matches.map((config) => config.includedType.toLowerCase()),
+      );
+      const missing = requestedTypes.filter(
+        (value) => !discoveredSet.has(value.toLowerCase()),
+      );
+      if (missing.length > 0) {
+        logger.warn(`Ignoring unknown type(s) from --types: ${missing.join(', ')}.`);
+      }
+
+      typeConfigs = matches;
+      logger.log(`Filtered place types via --types; crawling ${typeConfigs.length} type(s).`);
+    }
   }
 
   const responseFieldMask =
@@ -612,8 +674,33 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
 
   let hasMadeApiCall = false;
 
-  for (const typeConfig of typeConfigs) {
-    logger.log(`\n=== Crawling type ${typeConfig.includedType} ===`);
+  interface CrawlTarget {
+    label: string;
+    textQuery: string;
+    placeType: string;
+    includeType?: string;
+    strictTypeFiltering?: boolean;
+  }
+
+  const crawlTargets: CrawlTarget[] = normalizedQueries?.length
+    ? normalizedQueries.map((query) => ({
+        label: `query "${query}"`,
+        textQuery: query,
+        placeType: query,
+      }))
+    : typeConfigs.map((typeConfig) => ({
+        label: `type ${typeConfig.includedType}`,
+        textQuery: typeConfig.textQuery,
+        placeType: typeConfig.includedType,
+        includeType: typeConfig.includedType,
+        strictTypeFiltering: true,
+      }));
+
+  const shouldSetPortuguese =
+    Boolean(normalizedQueries?.length) && typeof areaArg === 'string' && /portugal/i.test(areaArg);
+
+  for (const target of crawlTargets) {
+    logger.log(`\n=== Crawling ${target.label} ===`);
     const queue: Tile[] = tiles.map((tile) => ({
       id: tile.id,
       depth: tile.depth,
@@ -626,7 +713,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
     while (queue.length > 0) {
       const tile = queue.shift()!;
       logger.log(
-        `\nTile ${tile.id} (depth ${tile.depth}) for ${typeConfig.includedType}: SW(${tile.bounds.low.latitude.toFixed(5)}, ${tile.bounds.low.longitude.toFixed(5)}) → NE(${tile.bounds.high.latitude.toFixed(5)}, ${tile.bounds.high.longitude.toFixed(5)})`,
+        `\nTile ${tile.id} (depth ${tile.depth}) for ${target.placeType}: SW(${tile.bounds.low.latitude.toFixed(5)}, ${tile.bounds.low.longitude.toFixed(5)}) → NE(${tile.bounds.high.latitude.toFixed(5)}, ${tile.bounds.high.longitude.toFixed(5)})`,
       );
 
       let pageToken: string | undefined;
@@ -639,9 +726,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
         }
 
         const request: SearchTextRequest = {
-          textQuery: typeConfig.textQuery,
-          includedType: typeConfig.includedType,
-          strictTypeFiltering: true,
+          textQuery: target.textQuery,
           pageSize: 20,
           rankPreference: 'RELEVANCE',
           locationRestriction: {
@@ -651,6 +736,16 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
             },
           },
         };
+
+        if (target.includeType) {
+          request.includedType = target.includeType;
+        }
+        if (target.strictTypeFiltering) {
+          request.strictTypeFiltering = true;
+        }
+        if (shouldSetPortuguese) {
+          request.languageCode = 'pt-PT';
+        }
 
         if (serverMinRating > 0) {
           request.minRating = serverMinRating;
@@ -699,7 +794,7 @@ export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise
             upsert({
               place_id: placeId,
               name: placeName,
-              place_type: typeConfig.includedType,
+              place_type: target.placeType,
               user_ratings_total: reviewCount,
               rating,
               url,
