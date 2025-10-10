@@ -11,7 +11,7 @@
     "dev": "nodemon --watch src --ext ts --exec \"node --loader ts-node/esm ./src/server.ts\"",
     "precrawl": "npm run build",
     "crawl": "node dist/scripts/crawl.js",
-    "test": "npm run build && c8 --reporter=text --reporter=lcov --check-coverage --branches 90 --functions 90 --lines 90 --statements 90 node --test dist/tests/**/*.js"
+    "test": "npm run build && c8 --reporter=text --reporter=lcov --check-coverage --branches 100 --functions 100 --lines 100 --statements 100 node --test \"dist/**/*.test.js\""
   },
   "keywords": [],
   "author": "",

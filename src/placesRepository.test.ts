@@ -8,8 +8,8 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mapollo-db-'));
 const tempDbPath = path.join(tempDir, 'mapollo11.db');
 process.env.MAPOLLO_DB_PATH = tempDbPath;
 
-const dbModule = await import('../src/db.js');
-const placesRepository = await import('../src/placesRepository.js');
+const dbModule = await import('./db.js');
+const placesRepository = await import('./placesRepository.js');
 
 const db = dbModule.default;
 const { upsertPlace, listPlaces, updateStatus, updateComment } = placesRepository;
