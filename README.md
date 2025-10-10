@@ -96,8 +96,17 @@ the database or API responses.
 | `--tile-m` | Tile size in meters used to subdivide the crawl area (defaults to `1000`). |
 | `--minRating` | Minimum average rating (defaults to `0`). |
 | `--minReviews` | Minimum number of public reviews (defaults to `0`). |
+| `--types` | Comma-separated list of place types to crawl. Entries must exist in `types.json`. |
 
 The crawler logs each processed place and saves it immediately. Re-running the crawl updates existing entries rather than duplicating them.
+
+### Reducing Places API usage
+
+Google's Places Text Search API bills each request, so it pays to narrow your crawl before you start:
+
+- **Limit the type list**. Edit `types.json` or pass `--types` with a comma-separated list (for example, `--types museum,art_gallery`) so you only query categories that matter to you.
+- **Shrink the crawl envelope**. Use a smaller `--square-m` or pick a more precise `--center` to avoid scanning areas you do not care about.
+- **Adjust tile sizes deliberately**. Increasing `--tile-m` reduces the number of tiles (and therefore search calls), which is useful once you have already found the obvious hotspots.
 
 ## Running the web app
 
