@@ -1,32 +1,36 @@
 #!/usr/bin/env node
 import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { upsertPlace } from '../src/placesRepository.js';
+import type { PlaceUpsertInput } from '../src/placesRepository.js';
 
 type RawArgValue = string | boolean;
-type RawArgs = Record<string, RawArgValue>;
+export type RawArgs = Record<string, RawArgValue>;
 
-interface LatLng {
+export interface LatLng {
   latitude: number;
   longitude: number;
 }
 
-interface Viewport {
+export interface Viewport {
   low?: LatLng;
   high?: LatLng;
 }
 
-interface DisplayName {
+export interface DisplayName {
   text?: string;
 }
 
-interface LocationRestriction {
+export interface LocationRestriction {
   rectangle: {
     low: LatLng;
     high: LatLng;
   };
 }
 
-interface PlaceResult {
+export interface PlaceResult {
   id?: string;
   displayName?: DisplayName;
   rating?: number;
@@ -35,7 +39,7 @@ interface PlaceResult {
   viewport?: Viewport;
 }
 
-interface SearchTextRequest {
+export interface SearchTextRequest {
   textQuery: string;
   pageSize?: number;
   pageToken?: string;
@@ -46,15 +50,25 @@ interface SearchTextRequest {
   locationRestriction?: LocationRestriction;
 }
 
-interface SearchTextResponse {
+export interface SearchTextResponse {
   places?: PlaceResult[];
   nextPageToken?: string;
 }
 
-function parseArgs(argv: readonly string[]): RawArgs {
+export class CrawlerConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CrawlerConfigError';
+  }
+}
+
+export const isCrawlerConfigError = (error: unknown): error is CrawlerConfigError =>
+  error instanceof CrawlerConfigError;
+
+export function parseArgs(argv: readonly string[]): RawArgs {
   const args: RawArgs = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    const arg = argv[i]!;
     if (!arg.startsWith('--')) {
       continue;
     }
@@ -71,60 +85,50 @@ function parseArgs(argv: readonly string[]): RawArgs {
   return args;
 }
 
-const getStringArg = (value: RawArgValue | undefined): string | undefined =>
+export const getStringArg = (value: RawArgValue | undefined): string | undefined =>
   typeof value === 'string' ? value : undefined;
 
-const args = parseArgs(process.argv.slice(2));
+export const toHalfStep = (value: number): number => Math.floor(value * 2) / 2;
 
-const apiKeyFromArgs = getStringArg(args.apiKey) ?? process.env.GOOGLE_MAPS_API_KEY;
-let query = getStringArg(args.query);
-const location = getStringArg(args.location) ?? getStringArg(args.city);
-if (!query && location) {
-  query = `best places in ${location}`;
+export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
+export interface Logger {
+  log: (...args: unknown[]) => void;
+  warn: (...args: unknown[]) => void;
+  error: (...args: unknown[]) => void;
 }
 
-const parsedMinRating = Number.parseFloat(getStringArg(args.minRating) ?? '0');
-const minRating = Number.isFinite(parsedMinRating) ? parsedMinRating : 0;
-const parsedMinReviews = Number.parseInt(getStringArg(args.minReviews) ?? '0', 10);
-const minReviews = Number.isFinite(parsedMinReviews) ? parsedMinReviews : 0;
-const type = getStringArg(args.type);
-const language = getStringArg(args.language);
-const region = getStringArg(args.region);
-const maxPagesArg = getStringArg(args.maxPages);
-const parsedMaxPages = maxPagesArg ? Number.parseInt(maxPagesArg, 10) : undefined;
-const maxPages = parsedMaxPages && Number.isFinite(parsedMaxPages) ? parsedMaxPages : undefined;
+export type CallPlacesApi = (
+  request: SearchTextRequest,
+  fieldMask: string,
+) => Promise<SearchTextResponse>;
 
-if (!apiKeyFromArgs) {
-  console.error('Missing Google Maps API key. Provide via --apiKey or GOOGLE_MAPS_API_KEY env var.');
-  process.exit(1);
+export type UpsertPlaceFn = (place: PlaceUpsertInput) => void;
+
+export interface CrawlDeps {
+  fetch: FetchLike;
+  upsertPlace: UpsertPlaceFn;
+  console?: Logger;
+  sleep?: (ms: number) => Promise<void>;
 }
-const apiKey = apiKeyFromArgs;
 
-if (!query) {
-  console.error('Missing query. Provide using --query "best places in Lisbon" or --location "Lisbon".');
-  process.exit(1);
+export interface RunCrawlerParams {
+  argv: readonly string[];
+  env: NodeJS.ProcessEnv;
+  deps: CrawlDeps;
 }
-const searchQuery = query!;
-
-console.log('Starting Mapollo 11 crawl');
-console.log(`Query: ${searchQuery}`);
-console.log(`Min rating: ${minRating}`);
-console.log(`Min reviews: ${minReviews}`);
-if (type) console.log(`Type filter: ${type}`);
-if (region) console.log(`Region bias: ${region}`);
-if (language) console.log(`Language: ${language}`);
-
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-const toHalfStep = (value: number): number => Math.floor(value * 2) / 2;
 
 const SEARCH_TEXT_ENDPOINT = 'https://places.googleapis.com/v1/places:searchText';
 
-async function callPlacesApi(
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function callPlacesApi(
+  fetchFn: FetchLike,
+  apiKey: string,
   request: SearchTextRequest,
   fieldMask: string,
 ): Promise<SearchTextResponse> {
-  const response = await fetch(`${SEARCH_TEXT_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
+  const response = await fetchFn(`${SEARCH_TEXT_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -141,12 +145,14 @@ async function callPlacesApi(
   return (await response.json()) as SearchTextResponse;
 }
 
-async function resolveLocationRestriction(
+export async function resolveLocationRestriction(
+  callApi: CallPlacesApi,
   locationName: string,
+  logger: Logger,
 ): Promise<LocationRestriction | undefined> {
-  console.log(`Resolving bounds for location: ${locationName}`);
+  logger.log(`Resolving bounds for location: ${locationName}`);
   try {
-    const response = await callPlacesApi(
+    const response = await callApi(
       {
         textQuery: locationName,
         pageSize: 1,
@@ -156,7 +162,7 @@ async function resolveLocationRestriction(
 
     const place = response.places?.[0];
     if (!place) {
-      console.warn(`No places found for location "${locationName}".`);
+      logger.warn(`No places found for location "${locationName}".`);
       return undefined;
     }
 
@@ -170,7 +176,7 @@ async function resolveLocationRestriction(
       high.longitude != null
     ) {
       const displayName = place.displayName?.text ?? locationName;
-      console.log(
+      logger.log(
         `Using viewport for ${displayName}: low=(${low.latitude.toFixed(4)}, ${low.longitude.toFixed(4)}), high=(${high.latitude.toFixed(4)}, ${high.longitude.toFixed(4)})`,
       );
       return {
@@ -184,7 +190,7 @@ async function resolveLocationRestriction(
     const point = place.location;
     if (point?.latitude != null && point.longitude != null) {
       const displayName = place.displayName?.text ?? locationName;
-      console.log(
+      logger.log(
         `Using point location for ${displayName}: (${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)})`,
       );
       return {
@@ -195,26 +201,78 @@ async function resolveLocationRestriction(
       };
     }
 
-    console.warn(`No viewport or location found for "${locationName}".`);
+    logger.warn(`No viewport or location found for "${locationName}".`);
     return undefined;
   } catch (error) {
-    console.error(`Failed to resolve location "${locationName}":`, error);
+    logger.error(`Failed to resolve location "${locationName}":`, error);
     return undefined;
   }
 }
 
-async function crawl(): Promise<void> {
+export async function runCrawler({ argv, env, deps }: RunCrawlerParams): Promise<void> {
+  const args = parseArgs(argv);
+  const getArg = (key: string) => getStringArg(args[key]);
+
+  const apiKeyFromArgs = getArg('apiKey');
+  const apiKey = apiKeyFromArgs ?? env.GOOGLE_MAPS_API_KEY;
+  if (!apiKey) {
+    throw new CrawlerConfigError(
+      'Missing Google Maps API key. Provide via --apiKey or GOOGLE_MAPS_API_KEY env var.',
+    );
+  }
+
+  let query = getArg('query');
+  const location = getArg('location') ?? getArg('city');
+  if (!query && location) {
+    query = `best places in ${location}`;
+  }
+
+  if (!query) {
+    throw new CrawlerConfigError(
+      'Missing query. Provide using --query "best places in Lisbon" or --location "Lisbon".',
+    );
+  }
+  const searchQuery = query;
+
+  const parsedMinRating = Number.parseFloat(getArg('minRating') ?? '0');
+  const minRating = Number.isFinite(parsedMinRating) ? parsedMinRating : 0;
+  const parsedMinReviews = Number.parseInt(getArg('minReviews') ?? '0', 10);
+  const minReviews = Number.isFinite(parsedMinReviews) ? parsedMinReviews : 0;
+  const type = getArg('type');
+  const language = getArg('language');
+  const region = getArg('region');
+  const maxPagesArg = getArg('maxPages');
+  const parsedMaxPages = maxPagesArg ? Number.parseInt(maxPagesArg, 10) : undefined;
+  const maxPages = parsedMaxPages && Number.isFinite(parsedMaxPages) ? parsedMaxPages : undefined;
+
+  const { fetch: fetchFn, upsertPlace: upsert, console: providedLogger, sleep: providedSleep } = deps;
+  const logger = providedLogger ?? console;
+  const sleepFn = providedSleep ?? defaultSleep;
+
+  logger.log('Starting Mapollo 11 crawl');
+  logger.log(`Query: ${searchQuery}`);
+  logger.log(`Min rating: ${minRating}`);
+  logger.log(`Min reviews: ${minReviews}`);
+  if (type) logger.log(`Type filter: ${type}`);
+  if (region) logger.log(`Region bias: ${region}`);
+  if (language) logger.log(`Language: ${language}`);
+
   const serverMinRating = Math.max(0, Math.min(5, toHalfStep(minRating)));
   if (serverMinRating > 0) {
-    console.log(`Server-side min rating: ${serverMinRating.toFixed(1)}`);
+    logger.log(`Server-side min rating: ${serverMinRating.toFixed(1)}`);
   }
 
   const responseFieldMask =
     'places.id,places.displayName,places.rating,places.userRatingCount,nextPageToken';
 
-  const locationRestriction = location ? await resolveLocationRestriction(location) : undefined;
+  const callApi: CallPlacesApi = (request, fieldMask) =>
+    callPlacesApi(fetchFn, apiKey, request, fieldMask);
+
+  const locationRestriction = location
+    ? await resolveLocationRestriction(callApi, location, logger)
+    : undefined;
   if (location && !locationRestriction) {
-    console.warn('Continuing without a location restriction.');
+    logger.warn('Continuing without a location restriction.');
   }
 
   const baseRequest: SearchTextRequest = {
@@ -245,7 +303,7 @@ async function crawl(): Promise<void> {
 
   do {
     if (nextPageToken) {
-      await sleep(1500);
+      await sleepFn(1500);
     }
 
     const request: SearchTextRequest = { ...baseRequest };
@@ -254,31 +312,31 @@ async function crawl(): Promise<void> {
     }
 
     try {
-      const response = await callPlacesApi(request, responseFieldMask);
+      const response = await callApi(request, responseFieldMask);
 
       const places = response.places ?? [];
       page += 1;
-      console.log(`\nProcessing page ${page} (${places.length} results)`);
+      logger.log(`\nProcessing page ${page} (${places.length} results)`);
 
       for (const place of places) {
         totalProcessed += 1;
         const placeId = place.id;
         const placeName = place.displayName?.text;
         if (!placeId || !placeName) {
-          console.log('- Skipping place without id or name');
+          logger.log('- Skipping place without id or name');
           continue;
         }
 
         const placeRating = place.rating ?? 0;
         const totalReviews = place.userRatingCount ?? 0;
         if (placeRating < minRating || totalReviews < minReviews) {
-          console.log(`- Skipping ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
+          logger.log(`- Skipping ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
           continue;
         }
 
         totalSaved += 1;
-        console.log(`+ Saving ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
-        upsertPlace({
+        logger.log(`+ Saving ${placeName} (rating ${placeRating}, reviews ${totalReviews})`);
+        upsert({
           place_id: placeId,
           name: placeName,
           user_ratings_total: totalReviews,
@@ -290,25 +348,59 @@ async function crawl(): Promise<void> {
       nextPageToken = response.nextPageToken ?? undefined;
 
       if (maxPages && page >= maxPages) {
-        console.log('Reached max pages limit. Stopping crawl.');
+        logger.log('Reached max pages limit. Stopping crawl.');
         break;
       }
 
       if (!nextPageToken) {
-        console.log('No more results. Crawl finished.');
+        logger.log('No more results. Crawl finished.');
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error('Error fetching places:', message);
+      logger.error('Error fetching places:', message);
       break;
     }
   } while (nextPageToken);
 
-  console.log(`\nProcessed ${totalProcessed} places.`);
-  console.log(`Saved ${totalSaved} places that met your criteria.`);
+  logger.log(`\nProcessed ${totalProcessed} places.`);
+  logger.log(`Saved ${totalSaved} places that met your criteria.`);
 }
 
-crawl().catch((error) => {
-  console.error('Crawl failed:', error);
-  process.exit(1);
-});
+const cliUrl = new URL(import.meta.url);
+cliUrl.search = '';
+cliUrl.hash = '';
+const cliPath = fileURLToPath(cliUrl);
+
+const invokedAsScript =
+  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === cliPath;
+
+export type RunnerFactory = () => Promise<void>;
+
+const defaultFactory: RunnerFactory = () =>
+  runCrawler({
+    argv: process.argv.slice(2),
+    env: process.env,
+    deps: {
+      fetch: globalThis.fetch.bind(globalThis),
+      upsertPlace,
+      console,
+      sleep: defaultSleep,
+    },
+  });
+
+export const runCrawlerCli = async (factory: RunnerFactory = defaultFactory): Promise<void> => {
+  try {
+    await factory();
+  } catch (error) {
+    if (isCrawlerConfigError(error)) {
+      console.error(error.message);
+    } else {
+      console.error('Crawl failed:', error);
+    }
+    process.exit(1);
+  }
+};
+
+if (invokedAsScript) {
+  void runCrawlerCli();
+}
