@@ -61,7 +61,7 @@ npm run crawl -- \
   --area "Lisbon, Portugal" \
   --minRating 4.7 \
   --minReviews 500 \
-  --tile-m 200
+  --tile-m 1000
 ```
 
 When you already know the exact coordinates you want to cover, specify the center point and the square size in meters:
@@ -72,7 +72,7 @@ npm run crawl -- \
   --square-m 20000 \
   --minRating 4.7 \
   --minReviews 500 \
-  --tile-m 200
+  --tile-m 1000
 ```
 
 The crawler automatically loads place types from `types.json`. Adjust that file to control which categories are crawled.
@@ -93,7 +93,7 @@ the database or API responses.
 | `--area` | Human-friendly location to geocode. |
 | `--center` | Latitude/longitude pair (`lat,lng`) describing the crawl center. |
 | `--square-m` | Width of the crawl square in meters (required with `--center`, used as a fallback for point geocodes). |
-| `--tile-m` | Tile size in meters used to subdivide the crawl area (defaults to `200`). |
+| `--tile-m` | Tile size in meters used to subdivide the crawl area (defaults to `1000`). |
 | `--minRating` | Minimum average rating (defaults to `0`). |
 | `--minReviews` | Minimum number of public reviews (defaults to `0`). |
 
